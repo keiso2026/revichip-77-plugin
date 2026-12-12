@@ -14,7 +14,8 @@
 //  VCO cell (150): header 18 + Pitch row 26 + Control row 26 + knob row
 //  86 (label 16 + slider 70, textbox inside) = 156 -> knobs are 80 high
 //  (label 16 + slider 64) giving 18+26+26+80 = 150 exactly.
-//  SLF cell (150): header 18 + knob row 80 + info label 20 = 118 <= 150.
+//  SLF cell (150): header 18 + knob row 80 + info label 20 + Mod
+//  Wheel row 24 (label 80 + combo 200) = 142 <= 150 (v1.1.0).
 //  NOISE cell (170): header 18 + knob row 80 + info label 20 = 118 <= 170.
 //  ENVELOPE cell (170): header 18 + Mixer row 24 + Env row 24 + knob row
 //  80 (3 knobs x 120) = 146 <= 170.
@@ -96,7 +97,7 @@ ReviChip77AudioProcessorEditor::ReviChip77AudioProcessorEditor (ReviChip77AudioP
     // VCO segmented selectors
     pitchSourceLabel.setText ("Pitch", juce::dontSendNotification);
     vcoControlLabel.setText ("Control", juce::dontSendNotification);
-    for (auto* l : { &pitchSourceLabel, &vcoControlLabel, &mixerLabel, &envLabel, &masterLabel })
+    for (auto* l : { &pitchSourceLabel, &vcoControlLabel, &mixerLabel, &envLabel, &masterLabel, &modWheelLabel })
     {
         l->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
         l->setJustificationType (juce::Justification::centredRight);
@@ -150,6 +151,12 @@ ReviChip77AudioProcessorEditor::ReviChip77AudioProcessorEditor (ReviChip77AudioP
     addAndMakeVisible (envBox);
     mixerAtt = std::make_unique<ComboBoxAttachment> (apvts, ReviChip77AudioProcessor::mixerParameterID, mixerBox);
     envAtt = std::make_unique<ComboBoxAttachment> (apvts, ReviChip77AudioProcessor::envSelectParameterID, envBox);
+
+    // Mod wheel destination (v1.1.0), in the SLF cell's spare space.
+    modWheelLabel.setText ("Mod Wheel", juce::dontSendNotification);
+    modWheelBox.addItemList (rch7::modWheelDestinationNames(), 1);
+    addAndMakeVisible (modWheelBox);
+    modWheelAtt = std::make_unique<ComboBoxAttachment> (apvts, ReviChip77AudioProcessor::modWheelDestParameterID, modWheelBox);
 
     masterLabel.setText ("Master", juce::dontSendNotification);
     masterSlider.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -233,8 +240,17 @@ void ReviChip77AudioProcessorEditor::timerCallback()
 {
     updateSegmentedButtons();
     updateABButtons();
-    if (currentUserPresetName.isEmpty())
-        refreshPresetSelectionDisplay();
+    // The processor owns the shown user-preset name (program
+    // changes update it on the message thread, v1.1.0); poll it so
+    // the preset button follows MIDI preset changes too.
+    if (currentUserPresetName != audioProcessor.getCurrentUserPresetName())
+    {
+        currentUserPresetName = audioProcessor.getCurrentUserPresetName();
+        if (currentUserPresetName.isNotEmpty()
+            && ! userPresetNames.contains (currentUserPresetName))
+            userPresetNames = audioProcessor.getUserPresetNames();
+    }
+    refreshPresetSelectionDisplay();
     lamp.setVisible (true);
     // Lamp: bright orange while a one-shot is running, dark otherwise.
     // (Painted as a plain filled component via its background colour in paint().)
@@ -263,6 +279,8 @@ void ReviChip77AudioProcessorEditor::openPresetMenu()
     // on dismiss, so re-selecting applies and cancelling changes
     // nothing. Reached from a plain button with no ComboBox
     // menuActive latch in between, so it runs on every click.
+    currentUserPresetName = audioProcessor.getCurrentUserPresetName();
+    userPresetNames = audioProcessor.getUserPresetNames();
     juce::PopupMenu menu;
     const int currentId = currentPresetMenuId();
     const auto& factory = ReviChip77AudioProcessor::factoryPresetNames();
@@ -308,6 +326,7 @@ int ReviChip77AudioProcessorEditor::currentPresetMenuId()
         const int idx = userPresetNames.indexOf (currentUserPresetName);
         if (idx >= 0) return userPresetIdBase + idx;
         currentUserPresetName.clear();
+        audioProcessor.clearCurrentUserPresetName();
     }
     const int fi = (int) audioProcessor.getValueTreeState()
                        .getRawParameterValue (ReviChip77AudioProcessor::presetParameterID)->load();
@@ -341,6 +360,7 @@ void ReviChip77AudioProcessorEditor::applyPresetMenuChoice (int id)
     if (id >= 1 && id <= factory.size())
     {
         currentUserPresetName.clear();
+        audioProcessor.clearCurrentUserPresetName();
         setChoiceParam (ReviChip77AudioProcessor::presetParameterID, id - 1);
         // If this preset was already current, setting the parameter
         // changed nothing; requestPresetReapply makes the apply poll
@@ -353,7 +373,7 @@ void ReviChip77AudioProcessorEditor::applyPresetMenuChoice (int id)
     {
         const auto name = userPresetNames[id - userPresetIdBase];
         if (audioProcessor.loadUserPreset (name))
-            currentUserPresetName = name;
+            currentUserPresetName = audioProcessor.getCurrentUserPresetName();
         refreshPresetSelectionDisplay();
         return;
     }
@@ -372,7 +392,7 @@ void ReviChip77AudioProcessorEditor::saveUserPresetFlow()
         if (result != 1) { refreshPresetSelectionDisplay(); return; }
         const auto name = rch7::sanitiseUserPresetName (window->getTextEditorContents ("name"));
         if (name.isEmpty()) { refreshPresetSelectionDisplay(); return; }
-        auto doSave = [this, name] { if (audioProcessor.saveUserPreset (name)) currentUserPresetName = name; rebuildPresetMenu(); };
+        auto doSave = [this, name] { if (audioProcessor.saveUserPreset (name)) currentUserPresetName = audioProcessor.getCurrentUserPresetName(); rebuildPresetMenu(); };
         if (audioProcessor.userPresetExists (name) && name != currentUserPresetName)
             juce::AlertWindow::showOkCancelBox (juce::AlertWindow::QuestionIcon, "Overwrite User Preset?",
                 "A user preset named \"" + name + "\" already exists. Overwrite it?", "Overwrite", "Cancel", nullptr,
@@ -413,7 +433,7 @@ void ReviChip77AudioProcessorEditor::deleteUserPresetFlow()
                 if (c == 1)
                 {
                     audioProcessor.deleteUserPreset (name);
-                    if (currentUserPresetName == name) currentUserPresetName.clear();
+                    currentUserPresetName = audioProcessor.getCurrentUserPresetName();
                 }
                 rebuildPresetMenu();
             }));
@@ -486,6 +506,9 @@ void ReviChip77AudioProcessorEditor::resized()
         slfDepthSlider.label.setBounds (c2.removeFromTop (16));
         slfDepthSlider.slider.setBounds (c2.removeFromTop (64));
         infoLabels[0].setBounds (slfCell.removeFromTop (20));
+        auto wheelRow = slfCell.removeFromTop (24);
+        modWheelLabel.setBounds (wheelRow.removeFromLeft (80));
+        modWheelBox.setBounds (wheelRow.removeFromLeft (200));
     }
     area.removeFromTop (8);
 

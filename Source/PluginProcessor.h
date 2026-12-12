@@ -3,7 +3,13 @@
 #include "ParameterSnapshot.h"
 #include "ChipDSP.h"
 
-class ReviChip77AudioProcessor final : public juce::AudioProcessor
+// v1.1.0 (user request, 2026-12-12): also inherits
+// juce::AsyncUpdater so MIDI program changes received on the audio
+// thread can be applied on the message thread (user-preset loading
+// reads files; see applyPendingProgramChange in the .cpp). Same
+// pattern as ReviDrum V.
+class ReviChip77AudioProcessor final : public juce::AudioProcessor,
+                                       public juce::AsyncUpdater
 {
 public:
     ReviChip77AudioProcessor();
@@ -46,13 +52,31 @@ public:
     bool userPresetExists (const juce::String& name) const { return rch7::userPresetExists (name); }
     bool saveUserPreset (const juce::String& name);
     bool loadUserPreset (const juce::String& name);
-    bool deleteUserPreset (const juce::String& name) { return rch7::deleteUserPreset (name); }
+    bool deleteUserPreset (const juce::String& name)
+    {
+        const bool ok = rch7::deleteUserPreset (name);
+        if (ok && currentUserPresetName == rch7::sanitiseUserPresetName (name))
+            currentUserPresetName.clear();
+        return ok;
+    }
     // Editor preset-menu re-selection (2026-12-10 corrected pattern):
     // choosing the already-current factory preset changes no parameter
     // value, so applyPresetIfChanged() would never re-apply it. The
     // editor calls this after setting the preset parameter; the next
     // processBlock applies that preset once more.
     void requestPresetReapply (int index) { pendingPresetReapply.store (index); }
+    // Applies a program change recorded by processBlock. Called by
+    // handleAsyncUpdate() on the message thread; the test harness
+    // calls it directly to perform the same deferred step.
+    // PC 0..13 = factory presets, PC 14.. = user presets in menu
+    // (name-sorted) order, out-of-range PCs are ignored.
+    void applyPendingProgramChange();
+    // Name of the user preset currently shown in the GUI (empty =
+    // a factory preset is shown). Owned by the processor (message
+    // thread) so program changes can update the display too; the
+    // editor polls it on its timer.
+    juce::String getCurrentUserPresetName() const { return currentUserPresetName; }
+    void clearCurrentUserPresetName() { currentUserPresetName.clear(); }
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
@@ -73,10 +97,13 @@ public:
     static constexpr const char* velocityParameterID    = "velocityToLevel";
     static constexpr const char* masterParameterID      = "master";
     static constexpr const char* presetParameterID      = "preset";
+    // v1.1.0 append-only addition; existing IDs never change.
+    static constexpr const char* modWheelDestParameterID = "modWheelDest";
 
     static const juce::StringArray& factoryPresetNames();
 
 private:
+    void handleAsyncUpdate() override { applyPendingProgramChange(); }
     void applyPresetIfChanged();
     // v1.0.1: applying a preset (factory or user) stops the sounding
     // voice with a short fade instead of morphing it into the new
@@ -89,6 +116,7 @@ private:
         presetStopRequested.store (true);
     }
     void setParameterValue (const char* parameterID, float plainValue);
+    void handleController (int cc, int value); // audio thread, see .cpp
     rch7::ChipParams readChipParams();
 
     juce::AudioProcessorValueTreeState apvts;
@@ -99,6 +127,9 @@ private:
     std::atomic<bool> triggerRequested { false }, panicRequested { false };
     std::atomic<bool> presetStopRequested { false }, presetRestartDrone { false };
     std::atomic<bool> oneShotActive { false };
+    std::atomic<int> pendingProgram { -1 };
+    std::atomic<bool> modWheelResetRequested { false };
+    juce::String currentUserPresetName; // message thread only
 
     rch7::ParameterSnapshot abSlotA, abSlotB;
     int activeABSlot = 0;

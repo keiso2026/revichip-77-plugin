@@ -25,7 +25,11 @@ class PresetMenuButton final : public juce::Button
 {
 public:
     PresetMenuButton() : juce::Button ({}) {}
-    void setDisplayedText (const juce::String& text) { displayedText = text; repaint(); }
+    void setDisplayedText (const juce::String& newText)
+    {
+        if (displayedText == newText) return;
+        displayedText = newText; repaint();
+    }
     juce::String getDisplayedText() const { return displayedText; }
     void paintButton (juce::Graphics& g, bool highlighted, bool down) override
     {
@@ -97,6 +101,8 @@ private:
 
     juce::TextButton pitchButtons[2], controlButtons[2];
     juce::Label pitchSourceLabel, vcoControlLabel, mixerLabel, envLabel, masterLabel, infoLabels[2];
+    juce::Label modWheelLabel;
+    juce::ComboBox modWheelBox;
 
     struct SliderWithLabel { juce::Slider slider; juce::Label label; };
     SliderWithLabel freqSlider, dutySlider, slfRateSlider, slfDepthSlider,
@@ -111,7 +117,7 @@ private:
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<SliderAttachment> freqAtt, dutyAtt, slfRateAtt, slfDepthAtt,
         noiseClockAtt, noiseFilterAtt, attackAtt, decayAtt, oneShotAtt, masterAtt;
-    std::unique_ptr<ComboBoxAttachment> mixerAtt, envAtt;
+    std::unique_ptr<ComboBoxAttachment> mixerAtt, envAtt, modWheelAtt;
     std::unique_ptr<ButtonAttachment> droneAtt, velocityAtt;
 
     juce::StringArray userPresetNames;

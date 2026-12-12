@@ -60,6 +60,23 @@ inline juce::StringArray envelopeNames()
     return { "VCO", "Mixer Only", "One-Shot", "VCO Alternating" };
 }
 
+// Modulation wheel (CC1) destinations, in APVTS choice order (v1.1.0,
+// user request 2026-12-12). The wheel only ever ADDS to the knob /
+// preset setting: at wheel 0 the sound is exactly the preset sound.
+enum ModWheelDestination
+{
+    mwOff = 0,
+    mwSlfRate,       // SLF rate x1 .. x16 (log), clamped to 8 kHz
+    mwSlfDepth,      // sweep depth raised towards 100 % (see processSample)
+    mwDuty,          // duty pulled from its setting towards 10 %
+    mwNoiseFilter    // noise filter cutoff opened towards 18 kHz (log)
+};
+
+inline juce::StringArray modWheelDestinationNames()
+{
+    return { "Off", "SLF Rate", "SLF Depth", "VCO Duty", "Noise Filter" };
+}
+
 //==============================================================================
 // One-pole low-pass for the noise path. Exposed separately so the test
 // harness can measure its -3 dB point directly with sine waves.
@@ -104,6 +121,14 @@ struct ChipParams
     bool  drone = false;
     bool  velocityToLevel = false;
     float masterDb = 0.0f;
+    int   modWheelDest = mwSlfRate; // ModWheelDestination (v1.1.0)
+    // Fixed output trim (v1.1.0, user request 2026-12-12): the raw
+    // unipolar logic-level output was too hot (the user ran the DAW
+    // input at -16 dB), so the output stage carries a permanent
+    // -16 dB offset on top of Master. Master 0 dB therefore peaks
+    // at about 0.158. A field (not a constant) so tests can render
+    // the pre-v1.1.0 unity reference with 0.
+    float outputTrimDb = -16.0f;
 };
 
 //==============================================================================
@@ -131,7 +156,12 @@ public:
         pitchBendSemitones = 0.0; currentNote = 69; currentFreqHz = 440.0;
         smoothedFreq = 440.0; smoothedDuty = 0.5; smoothedSlfRate = 2.0;
         smoothedNoiseClock = 8000.0; smoothedNoiseFilter = 4000.0;
-        smoothedSlfDepth = 1.0; smoothedMaster = 1.0;
+        smoothedSlfDepth = 1.0;
+        smoothedMaster = std::pow (10.0, ((double) params.masterDb + params.outputTrimDb) / 20.0);
+        modWheelTarget = 0.0; smoothedModWheel = 0.0;
+        sustainPedal = false;
+        effectiveSlfRate = params.slfRate; effectiveDuty = params.duty;
+        effectiveNoiseFilter = params.noiseFilter; effectiveSweepDepth = 0.0;
     }
 
     // --- Gate control (message-side of the audio thread) --------------------
@@ -174,11 +204,39 @@ public:
             currentNote = heldNotes.back();
             return;
         }
-        if (! params.drone)
+        // Sustain pedal (CC64, v1.1.0): while held, the gate stays
+        // open after the last note-off; releasing the pedal closes
+        // it (setSustainPedal). One-Shot mode is unaffected either
+        // way: a running one-shot ends on its own schedule.
+        if (! params.drone && ! sustainPedal)
             gateActive = false;
         // In One-Shot mode the running one-shot is NOT cut by note-off;
         // it ends when its own period elapses (see startGate()).
     }
+
+    void setSustainPedal (bool down) noexcept
+    {
+        sustainPedal = down;
+        if (! down && heldNotes.empty() && ! params.drone)
+            gateActive = false;
+    }
+    bool isSustainPedalDown() const noexcept { return sustainPedal; }
+
+    // Modulation wheel (CC1, v1.1.0). Performance control only: the
+    // position is never saved in presets or state, and starts at 0.
+    // Smoothed over ~25 ms in processSample() against zipper noise.
+    void setModWheel (float value01) noexcept
+    {
+        modWheelTarget = juce::jlimit (0.0, 1.0, (double) value01);
+    }
+    void resetModWheel() noexcept { modWheelTarget = 0.0; smoothedModWheel = 0.0; }
+    double getSmoothedModWheel() const noexcept { return smoothedModWheel; }
+    // Effective (wheel-applied) values from the last rendered sample,
+    // exposed for tests.
+    double getEffectiveSlfRate() const noexcept { return effectiveSlfRate; }
+    double getEffectiveDuty() const noexcept { return effectiveDuty; }
+    double getEffectiveNoiseFilter() const noexcept { return effectiveNoiseFilter; }
+    double getEffectiveSweepDepth() const noexcept { return effectiveSweepDepth; }
 
     void setDrone (bool shouldDrone) noexcept
     {
@@ -189,7 +247,7 @@ public:
             gateActive = true;
             startGate();
         }
-        else if (! shouldDrone && was && heldNotes.empty())
+        else if (! shouldDrone && was && heldNotes.empty() && ! sustainPedal)
         {
             gateActive = false;
         }
@@ -220,6 +278,7 @@ public:
     void panic() noexcept
     {
         heldNotes.clear();
+        sustainPedal = false; // a stuck pedal must not re-hold the gate
         gateActive = false;
         oneShotRemaining = 0.0;
         triggerPulseRemaining = 0.0;
@@ -269,7 +328,7 @@ public:
             gateActive = true;
             startGate();
         }
-        else if (! newParams.drone && oldDrone && heldNotes.empty())
+        else if (! newParams.drone && oldDrone && heldNotes.empty() && ! sustainPedal)
         {
             gateActive = false;
         }
@@ -285,14 +344,45 @@ public:
     // --- Audio ---------------------------------------------------------------
     float processSample() noexcept
     {
+        // Modulation wheel smoothing (~25 ms one-pole, v1.1.0).
+        const double wheelSm = 1.0 - std::exp (-1.0 / (0.025 * sampleRate));
+        smoothedModWheel += (modWheelTarget - smoothedModWheel) * wheelSm;
+        const double wheel = smoothedModWheel;
+
+        // Effective (wheel-applied) targets. At wheel 0 every target
+        // equals the knob / preset value, so the preset sound is
+        // unchanged; the wheel only adds on top.
+        effectiveSlfRate = params.modWheelDest == mwSlfRate
+            ? juce::jmin (8000.0, (double) params.slfRate * std::pow (16.0, wheel))
+            : (double) params.slfRate;
+        effectiveDuty = params.modWheelDest == mwDuty
+            ? (double) params.duty + wheel * (10.0 - (double) params.duty)
+            : (double) params.duty;
+        effectiveNoiseFilter = params.modWheelDest == mwNoiseFilter
+            ? std::exp (std::log ((double) params.noiseFilter)
+                        + wheel * (std::log (18000.0) - std::log ((double) params.noiseFilter)))
+            : (double) params.noiseFilter;
+        // Sweep depth actually applied to the VCO. Base depth is the
+        // Depth knob when VCO Control is SLF, and 0 when External
+        // (no SLF routing). With the wheel routed to SLF Depth the
+        // depth is raised from that base towards 100 %: in SLF mode
+        // that is depth + wheel * (100 - depth) (no effect at depth
+        // 100 %, by design), and in External mode the wheel brings
+        // the SLF triangle in from nothing, for vibrato-like use.
+        const double baseSweep = params.vcoControl == 1 ? (double) params.slfDepth / 100.0 : 0.0;
+        effectiveSweepDepth = params.modWheelDest == mwSlfDepth
+            ? baseSweep + wheel * (1.0 - baseSweep)
+            : baseSweep;
+
         // Parameter smoothing (one-pole, ~5 ms; freq / rates in log domain).
         const double sm = 1.0 - std::exp (-1.0 / (0.005 * sampleRate));
-        smoothedSlfRate     = smoothLog (smoothedSlfRate, params.slfRate, sm);
+        smoothedSlfRate     = smoothLog (smoothedSlfRate, effectiveSlfRate, sm);
         smoothedNoiseClock  = smoothLog (smoothedNoiseClock, params.noiseClock, sm);
-        smoothedNoiseFilter = smoothLog (smoothedNoiseFilter, params.noiseFilter, sm);
-        smoothedDuty += ((double) params.duty / 100.0 - smoothedDuty) * sm;
-        smoothedSlfDepth += ((double) params.slfDepth / 100.0 - smoothedSlfDepth) * sm;
-        smoothedMaster += (std::pow (10.0, (double) params.masterDb / 20.0) - smoothedMaster) * sm;
+        smoothedNoiseFilter = smoothLog (smoothedNoiseFilter, effectiveNoiseFilter, sm);
+        smoothedDuty += (effectiveDuty / 100.0 - smoothedDuty) * sm;
+        smoothedSlfDepth += (effectiveSweepDepth - smoothedSlfDepth) * sm;
+        smoothedMaster += (std::pow (10.0, ((double) params.masterDb + params.outputTrimDb) / 20.0)
+                           - smoothedMaster) * sm;
 
         // --- SLF: square to the mixer, triangle to the VCO control. ---
         slfPhase += smoothedSlfRate / sampleRate;
@@ -308,12 +398,13 @@ public:
         smoothedFreq = smoothLog (smoothedFreq, baseFreq, sm);
 
         double freq = smoothedFreq;
-        if (params.vcoControl == 1)
-        {
-            // SLF triangle sweeps the VCO over up to about 10:1 at depth 100 %
-            // (geometric centre on the base frequency: x/div sqrt(10)).
+        // SLF triangle sweeps the VCO over up to about 10:1 at depth
+        // 100 % (geometric centre on the base frequency: x/div
+        // sqrt(10)). smoothedSlfDepth is the effective sweep depth:
+        // 0 in External mode unless the mod wheel is routed to
+        // SLF Depth and raised (v1.1.0).
+        if (smoothedSlfDepth > 0.0)
             freq *= std::pow (10.0, 0.5 * smoothedSlfDepth * slfTri);
-        }
         freq = juce::jlimit (0.5, 40000.0, freq);
         currentFreqHz = freq;
 
@@ -425,7 +516,7 @@ private:
         if (triggerPulseRemaining > 0.0)
         {
             triggerPulseRemaining -= 1.0 / sampleRate;
-            if (triggerPulseRemaining <= 0.0 && heldNotes.empty() && ! params.drone)
+            if (triggerPulseRemaining <= 0.0 && heldNotes.empty() && ! params.drone && ! sustainPedal)
                 gateActive = false;
         }
 
@@ -533,6 +624,11 @@ private:
     double smoothedFreq = 440.0, smoothedDuty = 0.5, smoothedSlfRate = 2.0;
     double smoothedNoiseClock = 8000.0, smoothedNoiseFilter = 4000.0;
     double smoothedSlfDepth = 1.0, smoothedMaster = 1.0;
+
+    bool sustainPedal = false;
+    double modWheelTarget = 0.0, smoothedModWheel = 0.0;
+    double effectiveSlfRate = 2.0, effectiveDuty = 50.0;
+    double effectiveNoiseFilter = 4000.0, effectiveSweepDepth = 0.0;
 };
 
 } // namespace rch7

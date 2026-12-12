@@ -52,7 +52,10 @@ ReviChip77AudioProcessor::ReviChip77AudioProcessor()
 {
 }
 
-ReviChip77AudioProcessor::~ReviChip77AudioProcessor() = default;
+ReviChip77AudioProcessor::~ReviChip77AudioProcessor()
+{
+    cancelPendingUpdate(); // AsyncUpdater: no callback after destruction
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout ReviChip77AudioProcessor::createParameterLayout()
 {
@@ -94,6 +97,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout ReviChip77AudioProcessor::cr
             .withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + " dB"; })));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { presetParameterID, 1 },
         "Preset", factoryPresetNames(), 0));
+    // v1.1.0: modulation wheel destination (append-only). Default
+    // SLF Rate; factory presets carry their own destination.
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { modWheelDestParameterID, 1 },
+        "Mod Wheel Destination", rch7::modWheelDestinationNames(), rch7::mwSlfRate));
     return layout;
 }
 
@@ -105,6 +112,14 @@ void ReviChip77AudioProcessor::setParameterValue (const char* id, float v)
 
 namespace
 {
+// Parameters captured in A/B snapshots and user presets. Master is
+// deliberately NOT in this list (v1.1.0, user request 2026-12-12):
+// preset changes must not reset the output level the user set, and
+// A/B comparison must not mix in a volume difference. Snapshots /
+// user preset files written by older versions may still contain a
+// "master" entry; applyParameterSnapshot() only reads the IDs
+// below, so it is ignored on load. Master is still saved/restored
+// as part of the DAW project state (the whole APVTS tree).
 const char* const snapIDs[] = {
     ReviChip77AudioProcessor::pitchSourceParameterID, ReviChip77AudioProcessor::freeFreqParameterID,
     ReviChip77AudioProcessor::dutyParameterID, ReviChip77AudioProcessor::vcoControlParameterID,
@@ -113,7 +128,8 @@ const char* const snapIDs[] = {
     ReviChip77AudioProcessor::mixerParameterID, ReviChip77AudioProcessor::envSelectParameterID,
     ReviChip77AudioProcessor::attackParameterID, ReviChip77AudioProcessor::decayParameterID,
     ReviChip77AudioProcessor::oneShotParameterID, ReviChip77AudioProcessor::droneParameterID,
-    ReviChip77AudioProcessor::velocityParameterID, ReviChip77AudioProcessor::masterParameterID
+    ReviChip77AudioProcessor::velocityParameterID,
+    ReviChip77AudioProcessor::modWheelDestParameterID
 };
 } // namespace
 
@@ -135,6 +151,11 @@ void ReviChip77AudioProcessor::applyParameterSnapshot (const rch7::ParameterSnap
         if (it != s.values.end())
             setParameterValue (id, it->second);
     }
+    // Snapshots / user presets from before v1.1.0 have no mod wheel
+    // destination: fall back to the default (SLF Rate) instead of
+    // keeping whatever happens to be selected.
+    if (s.values.find (modWheelDestParameterID) == s.values.end())
+        setParameterValue (modWheelDestParameterID, (float) rch7::mwSlfRate);
 }
 
 void ReviChip77AudioProcessor::setActiveABSlot (int slot)
@@ -158,7 +179,10 @@ void ReviChip77AudioProcessor::copyABSlotAToB()
 
 bool ReviChip77AudioProcessor::saveUserPreset (const juce::String& n)
 {
-    return rch7::saveUserPreset (n, captureParameterSnapshot());
+    if (! rch7::saveUserPreset (n, captureParameterSnapshot()))
+        return false;
+    currentUserPresetName = rch7::sanitiseUserPresetName (n);
+    return true;
 }
 
 bool ReviChip77AudioProcessor::loadUserPreset (const juce::String& n)
@@ -174,6 +198,7 @@ bool ReviChip77AudioProcessor::loadUserPreset (const juce::String& n)
     if (wasDrone && ! newDrone)
         setParameterValue (droneParameterID, 1.0f);
     requestPresetVoiceStop (wasDrone || newDrone);
+    currentUserPresetName = rch7::sanitiseUserPresetName (n);
     return true;
 }
 
@@ -187,24 +212,25 @@ struct PresetDef
     int pitchSource; float freeFreq; float duty; int vcoControl; float slfDepth; float slfRate;
     float noiseClock; float noiseFilter; int mixer; int envSelect;
     float attack; float decay; float oneShot;
+    int modWheelDest; // v1.1.0: per-preset wheel destination
 };
 using namespace rch7;
 const PresetDef factoryPresets[14] = {
-    // pitch, freq, duty, ctrl, depth, slf,   nclk,  nfilt, mixer,             env,          atk,   dec,  os
-    { 0, 440.0f, 50.0f, 0, 100.0f, 2.0f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.005f, 0.30f, 0.50f }, // Init
-    { 1, 110.0f, 50.0f, 0, 100.0f, 2.0f,   6000.0f, 1200.0f, mixerSLFAndNoise, envMixerOnly, 0.400f, 0.50f, 0.50f }, // Steam Train
-    { 1,  90.0f, 50.0f, 1,  60.0f, 8.0f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.050f, 0.30f, 0.50f }, // Prop Plane
-    { 1, 160.0f, 50.0f, 1, 100.0f, 0.4f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.010f, 0.30f, 0.50f }, // Race Car
-    { 1, 120.0f, 50.0f, 1,  80.0f, 0.8f,   8000.0f, 2500.0f, mixerAll,        envOneShot,   0.002f, 1.00f, 1.20f }, // Crash
-    { 1, 660.0f, 50.0f, 1, 100.0f, 0.6f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.020f, 0.30f, 0.50f }, // Siren
-    { 1, 800.0f, 50.0f, 1, 100.0f, 12.0f,  8000.0f, 6000.0f, mixerVCOAndNoise, envMixerOnly, 0.005f, 0.30f, 0.50f }, // Space War
-    { 1, 1200.0f, 50.0f, 1, 100.0f, 6.0f,  8000.0f, 4000.0f, mixerVCO,        envOneShot,   0.002f, 0.50f, 0.60f }, // Phasor Gun
-    { 1, 440.0f, 50.0f, 0, 100.0f, 2.0f,  20000.0f, 5000.0f, mixerNoise,      envOneShot,   0.001f, 0.07f, 0.08f }, // Gunshot
-    { 1, 440.0f, 50.0f, 0, 100.0f, 2.0f,   4000.0f,  700.0f, mixerNoise,      envOneShot,   0.003f, 2.00f, 1.50f }, // Explosion
-    { 1, 2400.0f, 50.0f, 1, 70.0f, 12.0f,  8000.0f, 4000.0f, mixerSLFAndVCO,  envMixerOnly, 0.010f, 0.30f, 0.50f }, // Bird Chirp
-    { 0, 440.0f, 30.0f, 0, 100.0f, 2.0f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.010f, 0.30f, 0.50f }, // Musical Organ
-    { 1, 620.0f, 50.0f, 1,  25.0f, 5.0f,   8000.0f, 3000.0f, mixerAll,        envMixerOnly, 0.150f, 0.30f, 0.50f }, // Train Whistle
-    { 1, 500.0f, 50.0f, 1, 100.0f, 0.25f,  8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.800f, 0.30f, 0.50f }, // UFO Sweep
+    // pitch, freq, duty, ctrl, depth, slf,   nclk,  nfilt, mixer,             env,          atk,   dec,  os,    wheel dest
+    { 0, 440.0f, 50.0f, 0, 100.0f, 2.0f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.005f, 0.30f, 0.50f, mwSlfDepth }, // Init
+    { 1, 110.0f, 50.0f, 0, 100.0f, 2.0f,   6000.0f, 1200.0f, mixerSLFAndNoise, envMixerOnly, 0.400f, 0.50f, 0.50f, mwSlfRate }, // Steam Train
+    { 1,  90.0f, 50.0f, 1,  60.0f, 8.0f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.050f, 0.30f, 0.50f, mwSlfRate }, // Prop Plane
+    { 1, 160.0f, 50.0f, 1, 100.0f, 0.4f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.010f, 0.30f, 0.50f, mwSlfRate }, // Race Car
+    { 1, 120.0f, 50.0f, 1,  80.0f, 0.8f,   8000.0f, 2500.0f, mixerAll,        envOneShot,   0.002f, 1.00f, 1.20f, mwNoiseFilter }, // Crash
+    { 1, 660.0f, 50.0f, 1, 100.0f, 0.6f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.020f, 0.30f, 0.50f, mwSlfRate }, // Siren
+    { 1, 800.0f, 50.0f, 1, 100.0f, 12.0f,  8000.0f, 6000.0f, mixerVCOAndNoise, envMixerOnly, 0.005f, 0.30f, 0.50f, mwSlfRate }, // Space War
+    { 1, 1200.0f, 50.0f, 1, 100.0f, 6.0f,  8000.0f, 4000.0f, mixerVCO,        envOneShot,   0.002f, 0.50f, 0.60f, mwSlfRate }, // Phasor Gun
+    { 1, 440.0f, 50.0f, 0, 100.0f, 2.0f,  20000.0f, 5000.0f, mixerNoise,      envOneShot,   0.001f, 0.07f, 0.08f, mwNoiseFilter }, // Gunshot
+    { 1, 440.0f, 50.0f, 0, 100.0f, 2.0f,   4000.0f,  700.0f, mixerNoise,      envOneShot,   0.003f, 2.00f, 1.50f, mwNoiseFilter }, // Explosion
+    { 1, 2400.0f, 50.0f, 1, 70.0f, 12.0f,  8000.0f, 4000.0f, mixerSLFAndVCO,  envMixerOnly, 0.010f, 0.30f, 0.50f, mwSlfRate }, // Bird Chirp
+    { 0, 440.0f, 30.0f, 0, 100.0f, 2.0f,   8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.010f, 0.30f, 0.50f, mwSlfDepth }, // Musical Organ
+    { 1, 620.0f, 50.0f, 1,  25.0f, 5.0f,   8000.0f, 3000.0f, mixerAll,        envMixerOnly, 0.150f, 0.30f, 0.50f, mwSlfDepth }, // Train Whistle
+    { 1, 500.0f, 50.0f, 1, 100.0f, 0.25f,  8000.0f, 4000.0f, mixerVCO,        envMixerOnly, 0.800f, 0.30f, 0.50f, mwSlfRate }, // UFO Sweep
 };
 } // namespace
 
@@ -236,13 +262,49 @@ void ReviChip77AudioProcessor::applyPresetIfChanged()
     setParameterValue (oneShotParameterID, pr.oneShot);
     setParameterValue (droneParameterID, 0.0f);
     setParameterValue (velocityParameterID, 0.0f);
-    setParameterValue (masterParameterID, 0.0f);
+    setParameterValue (modWheelDestParameterID, (float) pr.modWheelDest);
+    // Master is NOT touched (v1.1.0): preset changes keep the
+    // output level the user set.
     // v1.0.1: stop the sounding voice (short fade) instead of morphing
     // it into the new preset. Drone, if it was on, is preserved across
     // the change and re-fires the gate with the new preset.
     if (wasDrone)
         setParameterValue (droneParameterID, 1.0f);
     requestPresetVoiceStop (wasDrone);
+}
+
+// MIDI program change -> preset (v1.1.0, user request 2026-12-12).
+// Threading route (same as ReviDrum V): processBlock (audio thread)
+// ONLY writes the program number to the pendingProgram atomic and
+// calls triggerAsyncUpdate(); the preset change itself happens
+// here, on the message thread. Factory programs go through the
+// preset parameter + requestPresetReapply(), exactly like the
+// editor menu (so re-selecting the current preset re-applies it,
+// and the v1.0.1 voice stop applies); user programs load through
+// loadUserPreset() (same voice stop). The GUI display name is
+// updated here / in loadUserPreset(), and the editor polls it.
+// PC 0..13 = factory presets in menu order; PC 14.. = user
+// presets in menu (name-sorted) order, so adding or deleting a
+// user preset renumbers the ones after it (documented in the
+// README). Out-of-range PCs are ignored. Bank select is ignored.
+void ReviChip77AudioProcessor::applyPendingProgramChange()
+{
+    const int prog = pendingProgram.exchange (-1);
+    const int numFactory = factoryPresetNames().size();
+    if (prog < 0)
+        return;
+    if (prog < numFactory)
+    {
+        clearCurrentUserPresetName();
+        setParameterValue (presetParameterID, (float) prog);
+        requestPresetReapply (prog);
+        return;
+    }
+    const auto userNames = getUserPresetNames();
+    const int userIndex = prog - numFactory;
+    if (userIndex < userNames.size())
+        loadUserPreset (userNames[userIndex]);
+    // else: out of range, ignore (display and sound unchanged).
 }
 
 rch7::ChipParams ReviChip77AudioProcessor::readChipParams()
@@ -265,7 +327,48 @@ rch7::ChipParams ReviChip77AudioProcessor::readChipParams()
     cp.drone = get (droneParameterID) > 0.5f;
     cp.velocityToLevel = get (velocityParameterID) > 0.5f;
     cp.masterDb = get (masterParameterID);
+    cp.modWheelDest = (int) get (modWheelDestParameterID);
     return cp;
+}
+
+// MIDI CC mapping (v1.1.0, user request 2026-12-12; table in the
+// README). Parameter CCs write the actual APVTS parameter, so the
+// GUI knobs follow; log-range parameters are mapped in the log
+// domain. After a parameter change the voice parameters are
+// refreshed immediately so the change is audible within the block.
+void ReviChip77AudioProcessor::handleController (int cc, int value)
+{
+    const float t = (float) value / 127.0f;
+    auto lin = [t] (float lo, float hi) { return lo + t * (hi - lo); };
+    auto logMap = [t] (float lo, float hi)
+    {
+        return (float) ((double) lo * std::pow ((double) hi / (double) lo, (double) t));
+    };
+
+    const char* paramID = nullptr;
+    float plain = 0.0f;
+    switch (cc)
+    {
+        case 1:   voice.setModWheel (t); return;              // Mod wheel
+        case 64:  voice.setSustainPedal (value >= 64); return; // Sustain pedal
+        case 120: case 123: voice.allNotesOff(); return;       // PANIC (unchanged)
+        case 7:   paramID = masterParameterID;      plain = lin (-24.0f, 12.0f); break;
+        case 20:  paramID = slfRateParameterID;     plain = logMap (0.05f, 8000.0f); break;
+        case 21:  paramID = slfDepthParameterID;    plain = lin (0.0f, 100.0f); break;
+        case 22:  paramID = dutyParameterID;        plain = lin (10.0f, 90.0f); break;
+        case 23:  paramID = noiseClockParameterID;  plain = logMap (200.0f, 50000.0f); break;
+        case 24:  paramID = oneShotParameterID;     plain = logMap (0.01f, 10.0f); break;
+        case 25:  paramID = freeFreqParameterID;    plain = logMap (20.0f, 8000.0f); break;
+        case 26:  paramID = mixerParameterID;       plain = (float) juce::jmin (7, value / 16); break;
+        case 27:  paramID = envSelectParameterID;   plain = (float) juce::jmin (3, value / 32); break;
+        case 28:  paramID = droneParameterID;       plain = value >= 64 ? 1.0f : 0.0f; break;
+        case 72:  paramID = decayParameterID;       plain = logMap (0.001f, 10.0f); break;
+        case 73:  paramID = attackParameterID;      plain = logMap (0.001f, 10.0f); break;
+        case 74:  paramID = noiseFilterParameterID; plain = logMap (100.0f, 18000.0f); break;
+        default:  return; // everything else (incl. bank select) ignored
+    }
+    setParameterValue (paramID, plain);
+    voice.setParams (readChipParams());
 }
 
 void ReviChip77AudioProcessor::prepareToPlay (double sr, int)
@@ -292,6 +395,8 @@ void ReviChip77AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
 
     if (presetStopRequested.exchange (false))
         voice.stopForPresetChange (presetRestartDrone.load());
+    if (modWheelResetRequested.exchange (false))
+        voice.resetModWheel();
     if (panicRequested.exchange (false))
         voice.panic();
     if (triggerRequested.exchange (false))
@@ -324,8 +429,16 @@ void ReviChip77AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             voice.noteOff (msg.getNoteNumber());
         else if (msg.isPitchWheel())
             voice.setPitchBend (msg.getPitchWheelValue());
-        else if (msg.isController() && (msg.getControllerNumber() == 120 || msg.getControllerNumber() == 123))
-            voice.allNotesOff();
+        else if (msg.isProgramChange())
+        {
+            // Audio thread: record only (last one in the block
+            // wins). Applied on the message thread; see
+            // applyPendingProgramChange().
+            pendingProgram.store (msg.getProgramChangeNumber());
+            triggerAsyncUpdate();
+        }
+        else if (msg.isController())
+            handleController (msg.getControllerNumber(), msg.getControllerValue());
     }
     renderRange (pos, numSamples);
     oneShotActive.store (voice.isOneShotActive());
@@ -366,6 +479,8 @@ void ReviChip77AudioProcessor::setStateInformation (const void* data, int size)
         }
         apvts.replaceState (tree);
         lastPreset = -1;
+        currentUserPresetName.clear();
+        modWheelResetRequested.store (true); // wheel position is not saved
     }
 }
 
