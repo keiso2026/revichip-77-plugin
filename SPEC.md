@@ -452,3 +452,76 @@ above. Any point can be changed individually.
    specification contents. The Mac build (including any GitHub
    upload) still waits for a separate instruction, following
    the pattern of ReviComp 2A / DS and ReviMeter.
+
+## 13. v1.1.0 additions (user requests, 2026-12-12)
+
+Approved by the user on 2026-12-12 ("おすすめのまま進めて" for the
+mod wheel design, plus the program change / CC / Master requests
+in the same message). The user confirmed the v1.0.1 preset-stop
+fix in the DAW before asking for these.
+
+### 13.1 Modulation wheel (CC1), selectable destination
+- New append-only parameter "Mod Wheel Destination"
+  (modWheelDest): Off / SLF Rate / SLF Depth / VCO Duty /
+  Noise Filter. Default SLF Rate.
+- Common principle: at wheel 0 the sound is exactly the
+  preset / knob sound; raising the wheel only adds on top.
+  The wheel position is a performance control: never saved in
+  presets or state, 0 at startup / state load, smoothed over
+  ~25 ms against zipper noise.
+- Mappings (wheel w = 0..1):
+  - SLF Rate: rate x 16^w (log), clamped to the 8 kHz
+    parameter ceiling.
+  - SLF Depth: effective sweep depth = base + w x (100 - base)
+    in %, where base is the Depth knob in SLF VCO-control mode
+    and 0 in External mode. So in SLF mode the depth is raised
+    towards 100 % (no effect at Depth 100 %, by design), and in
+    External mode the wheel brings the SLF triangle sweep in
+    from nothing (vibrato-like use on Init / Musical Organ).
+  - VCO Duty: duty pulled from its setting towards 10 %.
+  - Noise Filter: cutoff opened from its setting towards
+    18 kHz in the log domain.
+- Factory presets carry a default destination: Init /
+  Musical Organ / Train Whistle = SLF Depth; Crash / Gunshot /
+  Explosion = Noise Filter; all others = SLF Rate. The
+  destination is included in user presets and A/B snapshots;
+  pre-v1.1.0 user presets without one load with SLF Rate.
+- GUI: "Mod Wheel" selector in the SLF cell's spare space.
+
+### 13.2 MIDI program change + CC mapping
+- PC 0-13 = factory presets in menu order; PC 14+ = user
+  presets in menu (name-sorted) order. Adding/deleting a user
+  preset renumbers later ones (README notes this).
+  Out-of-range PCs are ignored; bank select is ignored.
+  A PC behaves exactly like a menu selection (v1.0.1 voice
+  stop, Drone resume, GUI display follows). Threading: the
+  audio thread only records the program number; the change is
+  applied on the message thread via AsyncUpdater (user-preset
+  loading reads files), same pattern as ReviDrum V.
+- CCs write the actual parameters (GUI knobs follow; log
+  parameters mapped in the log domain): CC7 Master
+  (-24..+12 dB linear), CC20 SLF Rate, CC21 SLF Depth,
+  CC22 VCO Duty, CC23 Noise Clock, CC24 One-Shot Time,
+  CC25 VCO Freq (Free), CC26 Mixer Select (value/16),
+  CC27 Envelope Select (value/32), CC28 Drone (64+ = ON),
+  CC72 Decay, CC73 Attack, CC74 Noise Filter. Full table in
+  the README.
+- CC64 sustain pedal: while held, the gate stays open after
+  the last note-off; releasing the pedal closes it. One-Shot
+  mode is unchanged (a running one-shot ends on schedule).
+  PANIC / CC120 / CC123 also clear the pedal state so the
+  gate cannot be re-held by a stuck pedal.
+- CC120 / CC123 panic behaviour unchanged.
+
+### 13.3 Master excluded from presets; -16 dB output trim
+- Master is removed from factory preset application, user
+  preset save/load and A/B snapshots (user request: preset
+  changes kept resetting the level they had set, and A/B
+  comparison should not mix in a volume difference). Old
+  user preset files / A/B data containing a Master value have
+  it ignored on load. Master is still saved/restored in the
+  DAW project state.
+- The output stage carries a fixed -16 dB trim on top of
+  Master (user request: the raw output was too hot and they
+  ran the DAW input at -16 dB). Master range unchanged
+  (-24..+12 dB); Master 0 dB peaks at about 0.158 (-16 dBFS).

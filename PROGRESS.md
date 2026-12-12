@@ -240,3 +240,73 @@ is pending.
   labels.
 - GitHub upload and Mac build follow from this state (parent
   agent, browser route); DAW check of v1.0.1 pending.
+
+## 2026-12-12 - v1.1.0: mod wheel, program change + CC, Master / output level
+
+- User confirmed the v1.0.1 preset-stop fix in the DAW, then
+  requested (2026-12-12): (1) modulation wheel support with a
+  selectable destination (approved the recommended design:
+  SLF Rate as the main destination, since most factory presets
+  already sit at SLF Depth 100 % and a depth-scaling wheel
+  would break their sound at wheel 0); (2) MIDI program change
+  for factory AND user presets, plus CC mapping for parameters
+  where it makes sense; (3) Master excluded from presets (it
+  kept resetting to 0 dB on preset change while the user ran
+  the DAW input at -16 dB) and the output lowered by a fixed
+  16 dB at Master 0 dB.
+- Implemented (SPEC section 13 has the full design):
+  - Mod wheel (CC1): new append-only parameter modWheelDest
+    (Off / SLF Rate / SLF Depth / VCO Duty / Noise Filter,
+    default SLF Rate), GUI selector in the SLF cell. Wheel 0 =
+    preset sound unchanged; SLF Rate x1-x16 log clamped 8 kHz;
+    SLF Depth raised towards 100 % from the base depth (Depth
+    knob in SLF control mode, 0 in External mode, so the wheel
+    brings the sweep in for vibrato-like use); Duty pulled
+    towards 10 %; Noise Filter opened towards 18 kHz log.
+    Wheel smoothed ~25 ms, position never saved, reset on
+    state load. Per-preset destinations: Init / Musical Organ /
+    Train Whistle = SLF Depth, Crash / Gunshot / Explosion =
+    Noise Filter, rest = SLF Rate. Destination saved in user
+    presets / A/B; pre-v1.1.0 user presets load with SLF Rate.
+  - Program change: PC 0-13 factory, PC 14+ user presets in
+    menu order (renumbering on add/delete documented in the
+    README), out-of-range ignored, bank select ignored. Audio
+    thread records only; applied on the message thread via
+    AsyncUpdater (same pattern as ReviDrum V), behaving exactly
+    like a menu selection (voice stop, Drone resume). The
+    processor now owns the shown user-preset name and the
+    editor polls it, so the GUI display follows PCs.
+  - CC mapping (README table): CC1 wheel, CC7 Master,
+    CC20-28 / CC72-74 parameter CCs writing the real APVTS
+    parameters (log mapping for log parameters), CC64 sustain
+    pedal holding the gate (One-Shot unchanged; PANIC clears
+    the pedal state), CC120/123 unchanged.
+  - Master removed from factory preset application, user
+    preset save/load and A/B snapshots (old files' Master
+    values ignored on load); DAW state still saves/restores
+    it. Fixed -16 dB output trim on top of Master; range
+    unchanged.
+- Tests: sections 19-21 added (46 checks), 129 total, all pass
+  (test.log). Measured: SLF Rate wheel 10.00 -> 160.00 Hz;
+  SLF Depth (depth 25 %) sweep ratio 1.78 -> 10.00, External
+  1.000 -> 10.00; Duty high fraction 0.500 -> 0.100; Noise
+  Filter 700 Hz -> 18 kHz (noise RMS 0.529 -> 0.696); wheel
+  smoothing 0.00083 after 1 sample, 0.982 after 0.1 s; PC
+  factory / user / out-of-range / sounding-stop / GUI display
+  ("UFO Sweep"); CC endpoints + log midpoint (CC20 at 64 =
+  20.97 Hz); CC64 gate hold/release and One-Shot schedule;
+  Master preserved across factory / user / A/B / old-file
+  loads and restored from DAW state; output RMS ratio
+  -16.000 dB vs the unity reference, peak 0.1585 at Master
+  0 dB (also through the processor). Existing DSP tests render
+  at the unity reference via ChipParams.outputTrimDb = 0;
+  processor-level level thresholds were adjusted for the trim.
+- Local verification (2026-12-12): Linux build succeeds
+  (VST3 + Standalone + test/snapshot harnesses, -j1, XRandR /
+  Xinerama / Xcursor disabled via configure-time flags only),
+  all 129 tests pass, ui-capture.png re-taken (760 x 500,
+  59,342 bytes) and visually checked: "Mod Wheel" selector
+  showing "SLF Rate" in the SLF cell, version label v1.1.0,
+  no overflow / overlap / clipped labels.
+- GitHub upload and Mac build follow from this state (parent
+  agent, browser route); DAW check of v1.1.0 pending.
