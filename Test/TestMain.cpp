@@ -652,6 +652,130 @@ int main()
         capturedCallback (0);
     }
 
+    // --- 18. Preset change stops the sounding voice (v1.0.1) ------------------
+    // User DAW report 2026-12-12: switching preset while sounding morphed
+    // the voice into the new preset and could leave it droning on.
+    // Applying a preset now fades the voice out (~8 ms) and resets it;
+    // the next note-on sounds the new preset. Drone re-fires instead.
+    {
+        auto tailSilent = [] (const std::vector<float>& x, double fromSec)
+        {
+            for (int i = (int) (fromSec * SR); i < (int) x.size(); ++i)
+                if (x[(size_t) i] != 0.0f) return false;
+            return true;
+        };
+
+        // (a) sounding -> switch factory preset -> silence, no drone-on.
+        // (e) key still physically held -> stays silent.
+        // (b) note-off (harmless) + fresh note-on -> new preset sounds.
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {}); // seed lastPreset
+            auto held = renderProcessor (proc, 0.3, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
+            check (rmsOf (held, (int) (0.1 * SR)) > 0.1,
+                   "Preset stop (a): note sounds before the preset change");
+            setParam (proc, ReviChip77AudioProcessor::presetParameterID, 11.0f); // Musical Organ
+            auto after = renderProcessor (proc, 0.4, {}); // key still held, no note-off
+            std::printf ("Preset stop: rms after switch (from 50 ms)=%.6f\n", rmsOf (after, (int) (0.05 * SR)));
+            check (tailSilent (after, 0.05),
+                   "Preset stop (a): switching preset while sounding fades to silence (no drone-on)");
+            check (tailSilent (after, 0.2),
+                   "Preset stop (e): key held through the switch stays silent");
+            renderProcessor (proc, 0.05, { { 0, juce::MidiMessage::noteOff (1, 69) } });
+            auto again = renderProcessor (proc, 0.3, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
+            check (rmsOf (again, (int) (0.1 * SR)) > 0.1
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 30.0f) < 0.1f,
+                   "Preset stop (b): fresh note-on sounds the new preset (Musical Organ)");
+        }
+
+        // (c) One-Shot sounding -> switch preset -> stopped, and the next
+        // trigger works immediately (latch reset, no waiting out the old
+        // one-shot period).
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            setParam (proc, ReviChip77AudioProcessor::presetParameterID, 9.0f); // Explosion (1.5 s one-shot)
+            renderProcessor (proc, 0.05, {});
+            auto boom = renderProcessor (proc, 0.2, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
+            check (rmsOf (boom, (int) (0.05 * SR)) > 0.02 && proc.getVoiceForTest().isOneShotActive(),
+                   "Preset stop (c): Explosion one-shot is sounding before the switch");
+            setParam (proc, ReviChip77AudioProcessor::presetParameterID, 8.0f); // Gunshot
+            auto after = renderProcessor (proc, 0.3, {});
+            check (tailSilent (after, 0.05) && ! proc.getVoiceForTest().isOneShotActive(),
+                   "Preset stop (c): switching preset stops the running one-shot");
+            renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::noteOff (1, 69) } });
+            // Gunshot's one-shot period is 0.08 s, so render less than
+            // that to still observe it active.
+            auto shot = renderProcessor (proc, 0.05, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
+            check (rmsOf (shot, 0) > 0.02 && proc.getVoiceForTest().isOneShotActive(),
+                   "Preset stop (c): next trigger fires immediately after the switch");
+        }
+
+        // (d) Drone ON -> switch preset -> resumes with the new preset.
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            setParam (proc, ReviChip77AudioProcessor::droneParameterID, 1.0f);
+            auto droning = renderProcessor (proc, 0.3, {});
+            check (rmsOf (droning, (int) (0.1 * SR)) > 0.1,
+                   "Preset stop (d): Drone sounds before the preset change");
+            setParam (proc, ReviChip77AudioProcessor::presetParameterID, 5.0f); // Siren
+            auto resumed = renderProcessor (proc, 0.6, {});
+            std::printf ("Preset stop (d): rms after switch (from 200 ms)=%.3f, drone param=%.0f\n",
+                         rmsOf (resumed, (int) (0.2 * SR)),
+                         getParam (proc, ReviChip77AudioProcessor::droneParameterID));
+            check (rmsOf (resumed, (int) (0.2 * SR)) > 0.05,
+                   "Preset stop (d): Drone resumes with the new preset after the switch");
+            check (getParam (proc, ReviChip77AudioProcessor::droneParameterID) > 0.5f,
+                   "Preset stop (d): Drone stays ON across the preset change");
+        }
+
+        // User presets stop the voice too; plain knob moves and A/B
+        // switching do NOT (scope of the fix).
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 40.0f);
+            check (proc.saveUserPreset ("__TestStop__"), "Preset stop: user preset saves for the stop test");
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 50.0f);
+            auto held = renderProcessor (proc, 0.3, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 70.0f); // knob move
+            auto knobbed = renderProcessor (proc, 0.2, {});
+            check (rmsOf (held, (int) (0.1 * SR)) > 0.1 && rmsOf (knobbed, (int) (0.05 * SR)) > 0.1,
+                   "Preset stop: plain knob operation does not stop the voice");
+            proc.setActiveABSlot (1);
+            auto abbed = renderProcessor (proc, 0.2, {});
+            check (rmsOf (abbed, (int) (0.05 * SR)) > 0.1,
+                   "Preset stop: A/B switching does not stop the voice (unchanged)");
+            check (proc.loadUserPreset ("__TestStop__"), "Preset stop: user preset loads");
+            auto after = renderProcessor (proc, 0.3, {});
+            check (tailSilent (after, 0.05),
+                   "Preset stop: loading a user preset while sounding fades to silence");
+            proc.deleteUserPreset ("__TestStop__");
+        }
+
+        // One-Shot release (Decay) retrigger: unchanged from v1.0.0
+        // (user confirmed this behaviour is fine as-is).
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); cp.mixer = mixerNoise; cp.envSelect = envOneShot;
+            cp.attack = 0.001f; cp.decay = 0.5f; cp.oneShotTime = 0.3f;
+            v.setParams (cp);
+            v.noteOn (69, 1.0f); v.noteOff (69);
+            renderVoice (v, 0.35); // period over, now in Decay release
+            const bool inRelease = ! v.isOneShotActive() && v.getEnvelopeLevel() > 0.05f;
+            v.noteOn (69, 1.0f);
+            std::printf ("One-shot release retrigger: inRelease=%d, retriggered=%d\n",
+                         (int) inRelease, (int) v.isOneShotActive());
+            check (inRelease && v.isOneShotActive(),
+                   "One-Shot: retrigger during Decay release still fires (unchanged)");
+        }
+    }
+
     std::printf (failures == 0 ? "ALL TESTS PASSED\n" : "%d TEST(S) FAILED\n", failures);
     return failures == 0 ? 0 : 1;
 }
