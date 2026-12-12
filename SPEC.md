@@ -5,9 +5,11 @@ recommended contents"), with all 6 decision points in section 9
 approved as recommended. v1.0.0 source implementation is
 COMPLETE (2026-12-07): Linux local build (VST3 + Standalone)
 succeeds and every DSP test in section 11 passes (61 checks;
-see PROGRESS.md for measured values). The Mac build (including
-any GitHub upload) has NOT started and must NOT start until the
-user gives a separate instruction.
+see PROGRESS.md for measured values). The preset re-selection
+fix was folded in on 2026-12-12 (67 checks total), and the
+v1.0.0 Mac build succeeded the same day on the user's
+instruction (GitHub keiso2026/revichip-77-plugin, Actions
+Run #1; see PROGRESS.md).
 Date: 2026-12-07
 Basis: Texas Instruments SN76477 datasheet (Complex Sound Generator)
 and its published typical-application circuits. Behavioural model

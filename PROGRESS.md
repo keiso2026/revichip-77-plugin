@@ -174,7 +174,17 @@ is pending.
   6 editor sequence), ui-capture.png re-taken (760 x 500,
   56,294 bytes) and visually checked: preset button shows
   "Init", no overflow / overlap / clipped labels.
-- GitHub repository keiso2026/revichip-77-plugin (Public) and
-  the Actions Mac build (macos-15-intel) follow from this state;
-  the run number, artifact and vtool minos are recorded here
-  once the build completes.
+- GitHub repository keiso2026/revichip-77-plugin (Public) was
+  created and all 15 files uploaded to main on 2026-12-12.
+- Mac build SUCCEEDED (2026-12-12): GitHub Actions Run #1
+  (https://github.com/keiso2026/revichip-77-plugin/actions/runs/48902791452,
+  macos-15-intel, 7m 42s total, all steps success including the
+  test step and the vtool minos check). Artifact
+  ReviChip77-macOS (12.5 MB) contains ReviChip 77.vst3 and
+  ReviChip 77.component. vtool measured minimum macOS:
+  VST3 / AU / Standalone all Intel 10.13 / Apple Silicon 11.0.
+- This documentation update (README / SPEC / PROGRESS status)
+  is committed after Run #1, so it triggers a further
+  documentation-only run with identical source; that latest
+  run's artifact is the one to download.
+- DAW check by the user is still pending.

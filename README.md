@@ -36,9 +36,9 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.0 source implementation complete (2026-12-07); Linux
-local build and DSP tests pass (see PROGRESS.md). The Mac build
-has NOT been run yet and waits for a separate instruction. DAW
+Status: v1.0.0 Mac build succeeded on 2026-12-12 (GitHub Actions
+Run #1, artifact ReviChip77-macOS with VST3 + AU; vtool minimum
+macOS Intel 10.13 / Apple Silicon 11.0 for all formats). DAW
 check by the user is pending. See SPEC.md and PROGRESS.md.
 
 ## 手順
@@ -111,7 +111,7 @@ done
 
 ### v1.0.0 (2026-12-07)
 
-- First release (source). Mac build pending a separate instruction.
+- First release. Mac build succeeded 2026-12-12 (Actions Run #1).
 
 ## Licence
 
