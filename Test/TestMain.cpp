@@ -26,6 +26,11 @@ ChipParams baseParams()
     ChipParams cp; // defaults = Init-like
     cp.pitchSource = 1; cp.freeFreq = 440.0f;
     cp.attack = 0.001f; cp.decay = 0.3f;
+    // DSP tests measure the chip behaviour at the pre-v1.1.0 unity
+    // reference; the fixed -16 dB output trim is verified
+    // separately in section 21 (and through the processor, which
+    // uses the default trim).
+    cp.outputTrimDb = 0.0f;
     return cp;
 }
 
@@ -499,7 +504,7 @@ int main()
         setParam (proc, ReviChip77AudioProcessor::pitchSourceParameterID, 0.0f);
         setParam (proc, ReviChip77AudioProcessor::attackParameterID, 0.001f);
         auto out = renderProcessor (proc, 0.8, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
-        const double f = measureFreq (out, 0.5, (int) (0.4 * SR));
+        const double f = measureFreq (out, 0.08, (int) (0.4 * SR)); // peak ~0.158 since v1.1.0 (-16 dB trim)
         std::printf ("Processor MIDI A4: measured %.2f Hz\n", f);
         check (std::abs (f - 440.0) <= 440.0 * 0.005, "Processor: MIDI A4 reads 440 Hz within +/-0.5 %");
 
@@ -673,7 +678,7 @@ int main()
             proc.prepareToPlay (SR, 512);
             renderProcessor (proc, 0.05, {}); // seed lastPreset
             auto held = renderProcessor (proc, 0.3, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
-            check (rmsOf (held, (int) (0.1 * SR)) > 0.1,
+            check (rmsOf (held, (int) (0.1 * SR)) > 0.05,
                    "Preset stop (a): note sounds before the preset change");
             setParam (proc, ReviChip77AudioProcessor::presetParameterID, 11.0f); // Musical Organ
             auto after = renderProcessor (proc, 0.4, {}); // key still held, no note-off
@@ -684,7 +689,7 @@ int main()
                    "Preset stop (e): key held through the switch stays silent");
             renderProcessor (proc, 0.05, { { 0, juce::MidiMessage::noteOff (1, 69) } });
             auto again = renderProcessor (proc, 0.3, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
-            check (rmsOf (again, (int) (0.1 * SR)) > 0.1
+            check (rmsOf (again, (int) (0.1 * SR)) > 0.05
                    && std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 30.0f) < 0.1f,
                    "Preset stop (b): fresh note-on sounds the new preset (Musical Organ)");
         }
@@ -720,7 +725,7 @@ int main()
             renderProcessor (proc, 0.05, {});
             setParam (proc, ReviChip77AudioProcessor::droneParameterID, 1.0f);
             auto droning = renderProcessor (proc, 0.3, {});
-            check (rmsOf (droning, (int) (0.1 * SR)) > 0.1,
+            check (rmsOf (droning, (int) (0.1 * SR)) > 0.05,
                    "Preset stop (d): Drone sounds before the preset change");
             setParam (proc, ReviChip77AudioProcessor::presetParameterID, 5.0f); // Siren
             auto resumed = renderProcessor (proc, 0.6, {});
@@ -745,11 +750,11 @@ int main()
             auto held = renderProcessor (proc, 0.3, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
             setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 70.0f); // knob move
             auto knobbed = renderProcessor (proc, 0.2, {});
-            check (rmsOf (held, (int) (0.1 * SR)) > 0.1 && rmsOf (knobbed, (int) (0.05 * SR)) > 0.1,
+            check (rmsOf (held, (int) (0.1 * SR)) > 0.05 && rmsOf (knobbed, (int) (0.05 * SR)) > 0.05,
                    "Preset stop: plain knob operation does not stop the voice");
             proc.setActiveABSlot (1);
             auto abbed = renderProcessor (proc, 0.2, {});
-            check (rmsOf (abbed, (int) (0.05 * SR)) > 0.1,
+            check (rmsOf (abbed, (int) (0.05 * SR)) > 0.05,
                    "Preset stop: A/B switching does not stop the voice (unchanged)");
             check (proc.loadUserPreset ("__TestStop__"), "Preset stop: user preset loads");
             auto after = renderProcessor (proc, 0.3, {});
@@ -773,6 +778,458 @@ int main()
                          (int) inRelease, (int) v.isOneShotActive());
             check (inRelease && v.isOneShotActive(),
                    "One-Shot: retrigger during Decay release still fires (unchanged)");
+        }
+    }
+
+    // --- 19. Modulation wheel destinations (v1.1.0) ---------------------------
+    // Wheel 0 must leave the preset sound untouched; raising the
+    // wheel only adds. Each destination is measured.
+    {
+        // SLF Rate: 10 Hz -> x16 = 160 Hz at full wheel (audio rate
+        // SLF as mixer source, measured from the waveform).
+        auto slfToneFreq = [] (float wheel, int dest)
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); cp.mixer = mixerSLF; cp.slfRate = 10.0f;
+            cp.envSelect = envMixerOnly; cp.modWheelDest = dest;
+            v.setParams (cp); v.setModWheel (wheel); v.noteOn (69, 1.0f);
+            auto out = renderVoice (v, 1.2);
+            return std::make_pair (measureFreq (out, 0.5, (int) (0.7 * SR)),
+                                   v.getEffectiveSlfRate());
+        };
+        auto rate0 = slfToneFreq (0.0f, mwSlfRate);
+        auto rate1 = slfToneFreq (1.0f, mwSlfRate);
+        std::printf ("Mod wheel SLF Rate: wheel0 %.2f Hz (eff %.2f), wheel1 %.2f Hz (eff %.2f)\n",
+                     rate0.first, rate0.second, rate1.first, rate1.second);
+        check (std::abs (rate0.first - 10.0) < 0.3 && std::abs (rate0.second - 10.0) < 0.01,
+               "Mod wheel SLF Rate: wheel 0 leaves the rate unchanged");
+        check (std::abs (rate1.first - 160.0) < 5.0 && std::abs (rate1.second - 160.0) < 0.1,
+               "Mod wheel SLF Rate: full wheel accelerates x16 (10 -> 160 Hz)");
+        // Clamp at the 8 kHz parameter ceiling.
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); cp.slfRate = 4000.0f; cp.modWheelDest = mwSlfRate;
+            v.setParams (cp); v.setModWheel (1.0f); v.noteOn (69, 1.0f);
+            renderVoice (v, 0.3);
+            check (std::abs (v.getEffectiveSlfRate() - 8000.0) < 1.0,
+                   "Mod wheel SLF Rate: clamped at 8 kHz");
+        }
+
+        // SLF Depth in SLF control mode: depth 25 % (ratio 10^0.25 =
+        // 1.78) raised to 100 % (ratio ~10) at full wheel.
+        auto sweepRatioWheel = [] (int control, float depth, float wheel)
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); cp.vcoControl = control; cp.slfDepth = depth;
+            cp.slfRate = 0.5f; cp.mixer = mixerVCO; cp.envSelect = envMixerOnly;
+            cp.modWheelDest = mwSlfDepth;
+            v.setParams (cp); v.setModWheel (wheel); v.noteOn (69, 1.0f);
+            double mn = 1.0e9, mx = 0.0;
+            for (int i = 0; i < (int) (4.0 * SR); ++i)
+            {
+                v.processSample();
+                if (i > (int) (1.0 * SR))
+                {
+                    mn = juce::jmin (mn, v.getCurrentVcoFreq());
+                    mx = juce::jmax (mx, v.getCurrentVcoFreq());
+                }
+            }
+            return std::make_pair (mx / juce::jmax (1.0e-9, mn), v.getEffectiveSweepDepth());
+        };
+        auto dep0 = sweepRatioWheel (1, 25.0f, 0.0f);
+        auto dep1 = sweepRatioWheel (1, 25.0f, 1.0f);
+        std::printf ("Mod wheel SLF Depth (SLF ctrl, depth 25): wheel0 ratio %.2f eff %.2f, wheel1 ratio %.2f eff %.2f\n",
+                     dep0.first, dep0.second, dep1.first, dep1.second);
+        check (dep0.first > 1.6 && dep0.first < 2.0 && std::abs (dep0.second - 0.25) < 0.01,
+               "Mod wheel SLF Depth: wheel 0 keeps the knob depth (25 %)");
+        check (dep1.first > 9.0 && dep1.first < 11.0 && std::abs (dep1.second - 1.0) < 0.01,
+               "Mod wheel SLF Depth: full wheel raises depth to 100 % (10:1 sweep)");
+
+        // SLF Depth in External mode: no sweep at wheel 0, full
+        // sweep brought in by the wheel (Init / Musical Organ use).
+        auto ext0 = sweepRatioWheel (0, 100.0f, 0.0f);
+        auto ext1 = sweepRatioWheel (0, 100.0f, 1.0f);
+        std::printf ("Mod wheel SLF Depth (External): wheel0 ratio %.3f, wheel1 ratio %.2f\n",
+                     ext0.first, ext1.first);
+        check (ext0.first < 1.02, "Mod wheel SLF Depth (External): wheel 0 = steady pitch");
+        check (ext1.first > 9.0 && ext1.first < 11.0,
+               "Mod wheel SLF Depth (External): wheel brings in the SLF sweep");
+
+        // VCO Duty: 50 % -> 10 % at full wheel (high fraction).
+        auto dutyHighFrac = [] (float wheel)
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); cp.freeFreq = 200.0f; cp.duty = 50.0f;
+            cp.mixer = mixerVCO; cp.envSelect = envMixerOnly; cp.modWheelDest = mwDuty;
+            v.setParams (cp); v.setModWheel (wheel); v.noteOn (69, 1.0f);
+            auto out = renderVoice (v, 0.6);
+            int hi = 0, n = 0;
+            for (int i = (int) (0.3 * SR); i < (int) out.size(); ++i)
+            { if (out[(size_t) i] > 0.5f) ++hi; ++n; }
+            return std::make_pair ((double) hi / n, v.getEffectiveDuty());
+        };
+        auto duty0 = dutyHighFrac (0.0f);
+        auto duty1 = dutyHighFrac (1.0f);
+        std::printf ("Mod wheel Duty: wheel0 high %.3f (eff %.1f %%), wheel1 high %.3f (eff %.1f %%)\n",
+                     duty0.first, duty0.second, duty1.first, duty1.second);
+        check (duty0.first > 0.47 && duty0.first < 0.53 && std::abs (duty0.second - 50.0) < 0.1,
+               "Mod wheel Duty: wheel 0 keeps the knob duty (50 %)");
+        check (duty1.first > 0.07 && duty1.first < 0.13 && std::abs (duty1.second - 10.0) < 0.1,
+               "Mod wheel Duty: full wheel pulls duty to 10 %");
+
+        // Noise Filter: 700 Hz opened to 18 kHz; noise gets brighter
+        // (higher RMS through the opened one-pole).
+        auto noiseRun = [] (float wheel)
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); cp.mixer = mixerNoise; cp.envSelect = envMixerOnly;
+            cp.noiseClock = 20000.0f; cp.noiseFilter = 700.0f; cp.modWheelDest = mwNoiseFilter;
+            v.setParams (cp); v.setModWheel (wheel); v.noteOn (69, 1.0f);
+            auto out = renderVoice (v, 0.6);
+            return std::make_pair (rmsOf (out, (int) (0.3 * SR)), v.getEffectiveNoiseFilter());
+        };
+        auto nf0 = noiseRun (0.0f);
+        auto nf1 = noiseRun (1.0f);
+        std::printf ("Mod wheel Noise Filter: wheel0 rms %.3f (eff %.0f Hz), wheel1 rms %.3f (eff %.0f Hz)\n",
+                     nf0.first, nf0.second, nf1.first, nf1.second);
+        check (std::abs (nf0.second - 700.0) < 1.0 && std::abs (nf1.second - 18000.0) < 10.0,
+               "Mod wheel Noise Filter: cutoff opens 700 Hz -> 18 kHz");
+        check (nf1.first > nf0.first * 1.3,
+               "Mod wheel Noise Filter: opened filter passes audibly more noise");
+
+        // Off: full wheel changes nothing.
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); cp.slfRate = 10.0f; cp.duty = 50.0f;
+            cp.noiseFilter = 700.0f; cp.modWheelDest = mwOff;
+            v.setParams (cp); v.setModWheel (1.0f); v.noteOn (69, 1.0f);
+            renderVoice (v, 0.3);
+            check (std::abs (v.getEffectiveSlfRate() - 10.0) < 0.01
+                   && std::abs (v.getEffectiveDuty() - 50.0) < 0.1
+                   && std::abs (v.getEffectiveNoiseFilter() - 700.0) < 1.0
+                   && v.getEffectiveSweepDepth() == 0.0,
+                   "Mod wheel Off: full wheel has no effect");
+        }
+
+        // Smoothing: ~25 ms one-pole, no instant jump.
+        {
+            ChipVoice v; v.prepare (SR);
+            auto cp = baseParams(); v.setParams (cp);
+            v.setModWheel (1.0f);
+            v.processSample();
+            const double after1 = v.getSmoothedModWheel();
+            renderVoice (v, 0.1);
+            std::printf ("Mod wheel smoothing: after 1 sample %.5f, after 0.1 s %.3f\n",
+                         after1, v.getSmoothedModWheel());
+            check (after1 > 0.0 && after1 < 0.01 && v.getSmoothedModWheel() > 0.95,
+                   "Mod wheel is smoothed (~25 ms), not stepped");
+        }
+    }
+
+    // --- 20. Program change + CC mapping (v1.1.0) -----------------------------
+    {
+        auto cc = [] (int num, int val) { return juce::MidiMessage::controllerEvent (1, num, val); };
+
+        // PC 0..13 select factory presets (deferred to the message
+        // thread; applyPendingProgramChange is that step).
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::programChange (1, 5) } }); // Siren
+            proc.applyPendingProgramChange();
+            renderProcessor (proc, 0.05, {});
+            std::printf ("PC5 Siren: preset=%.0f slfRate=%.2f wheelDest=%.0f\n",
+                         getParam (proc, ReviChip77AudioProcessor::presetParameterID),
+                         getParam (proc, ReviChip77AudioProcessor::slfRateParameterID),
+                         getParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID));
+            check ((int) getParam (proc, ReviChip77AudioProcessor::presetParameterID) == 5
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::slfRateParameterID) - 0.6f) < 0.01f
+                   && (int) getParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID) == mwSlfRate,
+                   "PC 5 applies factory preset Siren (incl. its wheel destination)");
+            // Per-preset destinations: Init = SLF Depth, Explosion = Noise Filter.
+            renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::programChange (1, 0) } });
+            proc.applyPendingProgramChange(); renderProcessor (proc, 0.05, {});
+            check ((int) getParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID) == mwSlfDepth,
+                   "PC 0 (Init) sets wheel destination SLF Depth");
+            renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::programChange (1, 9) } });
+            proc.applyPendingProgramChange(); renderProcessor (proc, 0.05, {});
+            check ((int) getParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID) == mwNoiseFilter,
+                   "PC 9 (Explosion) sets wheel destination Noise Filter");
+        }
+
+        // PC 14.. select user presets in menu order; out-of-range ignored.
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 33.0f);
+            setParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID, (float) mwDuty);
+            check (proc.saveUserPreset ("__TestPC__"), "PC test: user preset saves");
+            const auto names = proc.getUserPresetNames();
+            const int idx = names.indexOf ("__TestPC__");
+            check (idx >= 0, "PC test: user preset is in the menu list");
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 50.0f);
+            renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::programChange (1, 14 + idx) } });
+            proc.applyPendingProgramChange();
+            renderProcessor (proc, 0.05, {});
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 33.0f) < 0.1f
+                   && (int) getParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID) == mwDuty
+                   && proc.getCurrentUserPresetName() == "__TestPC__",
+                   "PC 14+index loads the user preset (incl. wheel destination, display name)");
+            // Out of range: nothing changes.
+            const int badPC = 14 + names.size() + 5;
+            if (badPC <= 127)
+            {
+                setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 44.0f);
+                renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::programChange (1, badPC) } });
+                proc.applyPendingProgramChange();
+                renderProcessor (proc, 0.05, {});
+                check (std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 44.0f) < 0.1f
+                       && proc.getCurrentUserPresetName() == "__TestPC__",
+                       "Out-of-range PC is ignored");
+            }
+            proc.deleteUserPreset ("__TestPC__");
+        }
+
+        // PC while sounding stops the voice (v1.0.1 behaviour).
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            auto held = renderProcessor (proc, 0.3, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
+            renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::programChange (1, 11) } }); // Musical Organ
+            proc.applyPendingProgramChange();
+            auto after = renderProcessor (proc, 0.4, {});
+            bool tailSilent = true;
+            for (int i = (int) (0.05 * SR); i < (int) after.size(); ++i)
+                if (after[(size_t) i] != 0.0f) tailSilent = false;
+            check (rmsOf (held, (int) (0.1 * SR)) > 0.05 && tailSilent,
+                   "PC while sounding stops the voice like a menu preset change");
+        }
+
+        // GUI display follows PC (editor timer poll).
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+            auto* editor = static_cast<ReviChip77AudioProcessorEditor*> (ed.get());
+            renderProcessor (proc, 0.05, {});
+            renderProcessor (proc, 0.02, { { 0, juce::MidiMessage::programChange (1, 13) } }); // UFO Sweep
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            renderProcessor (proc, 0.05, {});
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            std::printf ("PC GUI display: \"%s\"\n", editor->getDisplayedPresetText().toRawUTF8());
+            check (editor->getDisplayedPresetText() == "UFO Sweep",
+                   "GUI preset display follows program change (UFO Sweep)");
+        }
+
+        // CC mapping: parameter values actually update.
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            auto sendCC = [&] (int num, int val)
+            {
+                renderProcessor (proc, 0.02, { { 0, cc (num, val) } });
+            };
+            sendCC (7, 127);
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::masterParameterID) - 12.0f) < 0.1f,
+                   "CC7 127 sets Master +12 dB");
+            sendCC (7, 0);
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::masterParameterID) + 24.0f) < 0.1f,
+                   "CC7 0 sets Master -24 dB");
+            sendCC (20, 127); sendCC (21, 127); sendCC (22, 0);
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::slfRateParameterID) - 8000.0f) < 10.0f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::slfDepthParameterID) - 100.0f) < 0.5f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 10.0f) < 0.1f,
+                   "CC20/21/22 set SLF Rate 8 kHz / Depth 100 % / Duty 10 %");
+            sendCC (23, 127); sendCC (24, 0); sendCC (25, 127);
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::noiseClockParameterID) - 50000.0f) < 50.0f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::oneShotParameterID) - 0.01f) < 0.001f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::freeFreqParameterID) - 8000.0f) < 10.0f,
+                   "CC23/24/25 set Noise Clock 50 kHz / One-Shot 10 ms / VCO Freq 8 kHz");
+            sendCC (26, 127); sendCC (27, 127);
+            check ((int) getParam (proc, ReviChip77AudioProcessor::mixerParameterID) == 7
+                   && (int) getParam (proc, ReviChip77AudioProcessor::envSelectParameterID) == 3,
+                   "CC26/27 127 select Mixer 7 (Mute) / Env 3 (VCO Alternating)");
+            sendCC (26, 64); sendCC (27, 64);
+            check ((int) getParam (proc, ReviChip77AudioProcessor::mixerParameterID) == 4
+                   && (int) getParam (proc, ReviChip77AudioProcessor::envSelectParameterID) == 2,
+                   "CC26/27 64 select Mixer 4 / Env 2 (value/16, value/32)");
+            sendCC (72, 127); sendCC (73, 0); sendCC (74, 127);
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::decayParameterID) - 10.0f) < 0.05f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::attackParameterID) - 0.001f) < 0.0002f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::noiseFilterParameterID) - 18000.0f) < 20.0f,
+                   "CC72/73/74 set Decay 10 s / Attack 1 ms / Noise Filter 18 kHz");
+            // Log mapping midpoint: CC20 at 64 ~ sqrt(0.05*8000) = 20 Hz.
+            sendCC (20, 64);
+            const float midRate = getParam (proc, ReviChip77AudioProcessor::slfRateParameterID);
+            std::printf ("CC20 log midpoint: %.2f Hz (expect ~20)\n", midRate);
+            check (midRate > 15.0f && midRate < 27.0f, "CC20 maps logarithmically (midpoint ~20 Hz)");
+            // CC28 Drone on/off drives the gate.
+            sendCC (7, 85); // Master back to ~0 dB (was -24 from the CC7 test)
+            sendCC (26, 0); sendCC (27, 32); // Mixer VCO, Env Mixer Only
+            sendCC (28, 127);
+            auto droning = renderProcessor (proc, 0.3, {});
+            sendCC (28, 0);
+            auto stopped = renderProcessor (proc, 0.2, {});
+            bool silent = true;
+            for (int i = (int) (0.05 * SR); i < (int) stopped.size(); ++i)
+                if (stopped[(size_t) i] != 0.0f) silent = false;
+            check (getParam (proc, ReviChip77AudioProcessor::droneParameterID) < 0.5f
+                   && rmsOf (droning, (int) (0.1 * SR)) > 0.02 && silent,
+                   "CC28 switches Drone on (sounds) and off (silence)");
+            // CC1 reaches the voice wheel.
+            setParam (proc, ReviChip77AudioProcessor::slfRateParameterID, 10.0f);
+            setParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID, (float) mwSlfRate);
+            renderProcessor (proc, 0.3, { { 0, cc (1, 127) } });
+            std::printf ("CC1: smoothed wheel %.3f, effective SLF rate %.1f Hz\n",
+                         proc.getVoiceForTest().getSmoothedModWheel(),
+                         proc.getVoiceForTest().getEffectiveSlfRate());
+            check (proc.getVoiceForTest().getSmoothedModWheel() > 0.95
+                   && std::abs (proc.getVoiceForTest().getEffectiveSlfRate() - 160.0) < 2.0,
+                   "CC1 127 drives the mod wheel (SLF Rate 10 -> 160 Hz)");
+        }
+
+        // CC64 sustain pedal: gate held past note-off, released cleanly.
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            renderProcessor (proc, 0.3, { { 0, cc (64, 127) },
+                                          { 100, juce::MidiMessage::noteOn (1, 69, 1.0f) },
+                                          { (int) (0.15 * SR), juce::MidiMessage::noteOff (1, 69) } });
+            auto heldByPedal = renderProcessor (proc, 0.3, {});
+            auto released = renderProcessor (proc, 0.3, { { 0, cc (64, 0) } });
+            bool silent = true;
+            for (int i = (int) (0.05 * SR); i < (int) released.size(); ++i)
+                if (released[(size_t) i] != 0.0f) silent = false;
+            check (rmsOf (heldByPedal, (int) (0.1 * SR)) > 0.05 && silent,
+                   "CC64: pedal holds the gate after note-off, release stops it");
+            // One-Shot mode is unchanged by the pedal.
+            setParam (proc, ReviChip77AudioProcessor::presetParameterID, 8.0f); // Gunshot 0.08 s
+            renderProcessor (proc, 0.05, {});
+            renderProcessor (proc, 0.02, { { 0, cc (64, 127) } });
+            auto shot = renderProcessor (proc, 0.6, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) },
+                                                      { 1000, juce::MidiMessage::noteOff (1, 69) } });
+            bool tailSilent = true;
+            for (int i = (int) (0.4 * SR); i < (int) shot.size(); ++i)
+                if (shot[(size_t) i] != 0.0f) tailSilent = false;
+            check (rmsOf (shot, 0) > 0.01 && tailSilent && ! proc.getVoiceForTest().isOneShotActive(),
+                   "CC64: One-Shot still ends on schedule with the pedal down");
+            renderProcessor (proc, 0.02, { { 0, cc (64, 0) } });
+        }
+    }
+
+    // --- 21. Master excluded from presets + -16 dB output (v1.1.0) ------------
+    {
+        // Factory preset switch keeps Master.
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            setParam (proc, ReviChip77AudioProcessor::masterParameterID, -6.0f);
+            setParam (proc, ReviChip77AudioProcessor::presetParameterID, 9.0f); // Explosion
+            renderProcessor (proc, 0.05, {});
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::masterParameterID) + 6.0f) < 0.05f,
+                   "Master: factory preset change keeps Master at -6 dB (no reset to 0)");
+        }
+        // User preset save/load keeps Master; old files with a
+        // master entry are ignored; old files without a wheel
+        // destination fall back to SLF Rate.
+        {
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            setParam (proc, ReviChip77AudioProcessor::masterParameterID, -3.0f);
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 41.0f);
+            check (proc.saveUserPreset ("__TestMaster__"), "Master test: user preset saves");
+            check (proc.captureParameterSnapshot().values.count ("master") == 0,
+                   "Master: snapshots / user presets no longer contain Master");
+            setParam (proc, ReviChip77AudioProcessor::masterParameterID, -9.0f);
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 50.0f);
+            check (proc.loadUserPreset ("__TestMaster__")
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::masterParameterID) + 9.0f) < 0.05f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 41.0f) < 0.1f,
+                   "Master: user preset load keeps current Master (-9 dB), restores tone");
+            proc.deleteUserPreset ("__TestMaster__");
+
+            ParameterSnapshot old; old.initialised = true;
+            old.values["master"] = 6.0f; old.values["duty"] = 37.0f; // pre-v1.1.0 file shape
+            check (saveUserPreset ("__TestOldFile__", old), "Master test: old-format user preset file written");
+            setParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID, (float) mwDuty);
+            check (proc.loadUserPreset ("__TestOldFile__")
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::masterParameterID) + 9.0f) < 0.05f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 37.0f) < 0.1f
+                   && (int) getParam (proc, ReviChip77AudioProcessor::modWheelDestParameterID) == mwSlfRate,
+                   "Old user preset: stored Master ignored, wheel destination defaults to SLF Rate");
+            proc.deleteUserPreset ("__TestOldFile__");
+        }
+        // A/B switching keeps Master (tone restores, volume does not).
+        {
+            ReviChip77AudioProcessor proc;
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 70.0f);
+            setParam (proc, ReviChip77AudioProcessor::masterParameterID, -6.0f);
+            proc.setActiveABSlot (1);
+            setParam (proc, ReviChip77AudioProcessor::dutyParameterID, 25.0f);
+            setParam (proc, ReviChip77AudioProcessor::masterParameterID, 3.0f);
+            proc.setActiveABSlot (0);
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 70.0f) < 0.1f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::masterParameterID) - 3.0f) < 0.05f,
+                   "Master: A/B switch restores tone but keeps current Master (+3 dB)");
+            // Old A/B snapshot data containing master must not move it.
+            ParameterSnapshot oldAB; oldAB.initialised = true;
+            oldAB.values["master"] = -12.0f; oldAB.values["duty"] = 55.0f;
+            proc.applyParameterSnapshot (oldAB);
+            check (std::abs (getParam (proc, ReviChip77AudioProcessor::masterParameterID) - 3.0f) < 0.05f
+                   && std::abs (getParam (proc, ReviChip77AudioProcessor::dutyParameterID) - 55.0f) < 0.1f,
+                   "Master: old snapshot data with a master entry is ignored on apply");
+        }
+        // DAW state still saves/restores Master.
+        {
+            ReviChip77AudioProcessor proc;
+            setParam (proc, ReviChip77AudioProcessor::masterParameterID, -7.5f);
+            juce::MemoryBlock st; proc.getStateInformation (st);
+            ReviChip77AudioProcessor proc2; proc2.setStateInformation (st.getData(), (int) st.getSize());
+            check (std::abs (getParam (proc2, ReviChip77AudioProcessor::masterParameterID) + 7.5f) < 0.05f,
+                   "Master: DAW project state still saves/restores Master (-7.5 dB)");
+        }
+        // Output level: Master 0 dB is exactly 16 dB below the
+        // pre-v1.1.0 unity output (measured, same deterministic voice).
+        {
+            auto renderTrim = [] (float trimDb)
+            {
+                ChipVoice v; v.prepare (SR);
+                auto cp = baseParams(); cp.mixer = mixerVCO; cp.envSelect = envMixerOnly;
+                cp.masterDb = 0.0f; cp.outputTrimDb = trimDb;
+                v.setParams (cp); v.noteOn (69, 1.0f);
+                return renderVoice (v, 0.6);
+            };
+            auto unity = renderTrim (0.0f);
+            auto trimmed = renderTrim (-16.0f);
+            const int from = (int) (0.3 * SR);
+            const double ratioDb = 20.0 * std::log10 (rmsOf (trimmed, from) / rmsOf (unity, from));
+            double peak = 0;
+            for (int i = from; i < (int) trimmed.size(); ++i)
+                peak = juce::jmax (peak, (double) trimmed[(size_t) i]);
+            std::printf ("Output trim: RMS ratio %.3f dB (target -16), peak at Master 0 dB = %.4f (target %.4f)\n",
+                         ratioDb, peak, std::pow (10.0, -16.0 / 20.0));
+            check (std::abs (ratioDb + 16.0) < 0.05,
+                   "Output: Master 0 dB measures exactly 16 dB below the old unity output");
+            check (std::abs (peak - std::pow (10.0, -16.0 / 20.0)) < 0.002,
+                   "Output: peak at Master 0 dB is 0.158 (-16 dBFS)");
+            // Through the processor (default trim), same peak.
+            ReviChip77AudioProcessor proc;
+            proc.prepareToPlay (SR, 512);
+            renderProcessor (proc, 0.05, {});
+            auto out = renderProcessor (proc, 0.6, { { 0, juce::MidiMessage::noteOn (1, 69, 1.0f) } });
+            double procPeak = 0;
+            for (int i = from; i < (int) out.size(); ++i)
+                procPeak = juce::jmax (procPeak, (double) out[(size_t) i]);
+            std::printf ("Output trim via processor: peak %.4f at Master 0 dB\n", procPeak);
+            check (std::abs (procPeak - std::pow (10.0, -16.0 / 20.0)) < 0.002,
+                   "Output: processor peak at Master 0 dB is 0.158 (-16 dBFS)");
         }
     }
 
