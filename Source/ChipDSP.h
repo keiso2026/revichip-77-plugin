@@ -126,6 +126,7 @@ public:
         gateActive = false; noteLevel = 1.0f;
         envLevel = 0.0f; envPhase = EnvPhase::idle;
         oneShotRemaining = 0.0; triggerPulseRemaining = 0.0;
+        presetFadeRemaining = 0.0; presetFadeTotal = 1.0; presetRestartDrone = false;
         prevVcoLogic = false; vcoPulseCount = 0; altPassPulse = false;
         pitchBendSemitones = 0.0; currentNote = 69; currentFreqHz = 440.0;
         smoothedFreq = 440.0; smoothedDuty = 0.5; smoothedSlfRate = 2.0;
@@ -138,6 +139,11 @@ public:
     // only the pitch: the chip has no separate retrigger input.
     void noteOn (int midiNote, float velocity) noexcept
     {
+        // A fresh note during the preset-change fade completes the stop
+        // first, so the new note sounds the new preset immediately and
+        // is not erased by the fade-end reset.
+        if (presetFadeRemaining > 0.0)
+            finishPresetStop();
         // Remove any earlier occurrence so the stack stays last-note-first.
         heldNotes.erase (std::remove (heldNotes.begin(), heldNotes.end(), midiNote), heldNotes.end());
         heldNotes.push_back (midiNote);
@@ -196,6 +202,8 @@ public:
     // without a keyboard (unless notes / drone already hold the gate).
     void trigger() noexcept
     {
+        if (presetFadeRemaining > 0.0)
+            finishPresetStop();
         if (params.envSelect == envOneShot)
         {
             startGate();
@@ -217,7 +225,33 @@ public:
         triggerPulseRemaining = 0.0;
         envLevel = 0.0f;
         envPhase = EnvPhase::idle;
+        presetFadeRemaining = 0.0;
+        presetRestartDrone = false;
     }
+
+    // Preset change while sounding (v1.0.1, user DAW report 2026-12-12):
+    // applying a preset must not morph the sounding voice into the new
+    // preset and leave it droning on. The voice is faded out over ~8 ms
+    // (click prevention), then gate / one-shot latch / envelope / held
+    // notes are reset, so the next note-on (or Trigger) starts the new
+    // preset from the beginning. A physically held key stays silent
+    // until it is re-struck; its later note-off is harmless. If the
+    // voice is already silent the reset happens immediately (no fade
+    // needed, and no brief blip from the new parameters). With
+    // restartDrone the gate is re-fired after the fade so a droning
+    // sound resumes with the new preset from its attack.
+    void stopForPresetChange (bool restartDrone) noexcept
+    {
+        presetRestartDrone = restartDrone;
+        if (envLevel <= 0.0f)
+        {
+            finishPresetStop();
+            return;
+        }
+        presetFadeTotal = presetFadeRemaining = juce::jmax (1.0, 0.008 * sampleRate);
+    }
+
+    bool isPresetFadeActive() const noexcept { return presetFadeRemaining > 0.0; }
 
     void allNotesOff() noexcept { panic(); }
 
@@ -320,6 +354,12 @@ public:
 
         // --- Output stage: unipolar logic level x envelope x level x master. ---
         double out = mix * (double) envLevel * (double) noteLevel * smoothedMaster;
+        if (presetFadeRemaining > 0.0)
+        {
+            out *= presetFadeRemaining / presetFadeTotal;
+            if (--presetFadeRemaining <= 0.0)
+                finishPresetStop();
+        }
         out = juce::jlimit (-1.0, 1.0, out); // 0 dBFS ceiling (SPEC 3.7)
         if (std::abs (out) < 1.0e-20) out = 0.0;
         return (float) out;
@@ -353,6 +393,25 @@ private:
             vcoPulseCount = 0;
             altPassPulse = false;
         }
+    }
+
+    // End of a preset-change stop (see stopForPresetChange): full voice
+    // reset, then optionally re-fire the gate for Drone.
+    void finishPresetStop() noexcept
+    {
+        presetFadeRemaining = 0.0;
+        heldNotes.clear();
+        gateActive = false;
+        oneShotRemaining = 0.0;
+        triggerPulseRemaining = 0.0;
+        envLevel = 0.0f;
+        envPhase = EnvPhase::idle;
+        if (presetRestartDrone && params.drone)
+        {
+            gateActive = true;
+            startGate();
+        }
+        presetRestartDrone = false;
     }
 
     enum class EnvPhase { idle, attack, sustain, decay };
@@ -464,6 +523,8 @@ private:
     float envLevel = 0.0f;
     EnvPhase envPhase = EnvPhase::idle;
     double oneShotRemaining = 0.0, triggerPulseRemaining = 0.0;
+    double presetFadeRemaining = 0.0, presetFadeTotal = 1.0;
+    bool presetRestartDrone = false;
     bool prevVcoLogic = false;
     long long vcoPulseCount = 0;
     bool altPassPulse = false;

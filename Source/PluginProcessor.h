@@ -78,6 +78,16 @@ public:
 
 private:
     void applyPresetIfChanged();
+    // v1.0.1: applying a preset (factory or user) stops the sounding
+    // voice with a short fade instead of morphing it into the new
+    // preset. Requested via atomics because user-preset loading happens
+    // on the message thread; consumed in processBlock. A/B switching
+    // deliberately does NOT request this.
+    void requestPresetVoiceStop (bool restartDrone)
+    {
+        presetRestartDrone.store (restartDrone);
+        presetStopRequested.store (true);
+    }
     void setParameterValue (const char* parameterID, float plainValue);
     rch7::ChipParams readChipParams();
 
@@ -87,6 +97,7 @@ private:
     int lastPreset = -1;
     std::atomic<int> pendingPresetReapply { -1 };
     std::atomic<bool> triggerRequested { false }, panicRequested { false };
+    std::atomic<bool> presetStopRequested { false }, presetRestartDrone { false };
     std::atomic<bool> oneShotActive { false };
 
     rch7::ParameterSnapshot abSlotA, abSlotB;

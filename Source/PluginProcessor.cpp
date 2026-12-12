@@ -165,7 +165,15 @@ bool ReviChip77AudioProcessor::loadUserPreset (const juce::String& n)
 {
     rch7::ParameterSnapshot s;
     if (! rch7::loadUserPreset (n, s)) return false;
+    const bool wasDrone = apvts.getRawParameterValue (droneParameterID)->load() > 0.5f;
     applyParameterSnapshot (s);
+    const bool newDrone = apvts.getRawParameterValue (droneParameterID)->load() > 0.5f;
+    // Drone is a performance state preserved across preset changes:
+    // if it was on, it stays on and the gate re-fires with the new
+    // preset after the stop fade (see ChipVoice::stopForPresetChange).
+    if (wasDrone && ! newDrone)
+        setParameterValue (droneParameterID, 1.0f);
+    requestPresetVoiceStop (wasDrone || newDrone);
     return true;
 }
 
@@ -211,6 +219,7 @@ void ReviChip77AudioProcessor::applyPresetIfChanged()
     const bool reapply = pendingPresetReapply.exchange (-1) == p;
     if (p == lastPreset && ! reapply) return;
     lastPreset = p;
+    const bool wasDrone = apvts.getRawParameterValue (droneParameterID)->load() > 0.5f;
     const auto& pr = factoryPresets[juce::jlimit (0, 13, p)];
     setParameterValue (pitchSourceParameterID, (float) pr.pitchSource);
     setParameterValue (freeFreqParameterID, pr.freeFreq);
@@ -228,6 +237,12 @@ void ReviChip77AudioProcessor::applyPresetIfChanged()
     setParameterValue (droneParameterID, 0.0f);
     setParameterValue (velocityParameterID, 0.0f);
     setParameterValue (masterParameterID, 0.0f);
+    // v1.0.1: stop the sounding voice (short fade) instead of morphing
+    // it into the new preset. Drone, if it was on, is preserved across
+    // the change and re-fires the gate with the new preset.
+    if (wasDrone)
+        setParameterValue (droneParameterID, 1.0f);
+    requestPresetVoiceStop (wasDrone);
 }
 
 rch7::ChipParams ReviChip77AudioProcessor::readChipParams()
@@ -275,6 +290,8 @@ void ReviChip77AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     applyPresetIfChanged();
     voice.setParams (readChipParams());
 
+    if (presetStopRequested.exchange (false))
+        voice.stopForPresetChange (presetRestartDrone.load());
     if (panicRequested.exchange (false))
         voice.panic();
     if (triggerRequested.exchange (false))
