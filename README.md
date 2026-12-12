@@ -36,10 +36,14 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.0 Mac build succeeded on 2026-12-12 (GitHub Actions
-Run #1, artifact ReviChip77-macOS with VST3 + AU; vtool minimum
-macOS Intel 10.13 / Apple Silicon 11.0 for all formats). DAW
-check by the user is pending. See SPEC.md and PROGRESS.md.
+Status: v1.0.1 fix implemented on 2026-12-12 (applying a preset
+while sounding now fades the voice out and resets it instead of
+morphing it into the new preset; see Changelog). The v1.0.0 Mac
+build succeeded on 2026-12-12 (GitHub Actions Run #1, artifact
+ReviChip77-macOS with VST3 + AU; vtool minimum macOS Intel 10.13
+/ Apple Silicon 11.0 for all formats) and its DAW check reported
+a very good sound character and working preset re-selection.
+DAW check of v1.0.1 is pending. See SPEC.md and PROGRESS.md.
 
 ## 手順
 
@@ -108,6 +112,19 @@ done
 3. 短いMIDIノートで Gunshot／Explosion／Phasor Gun などのOne-Shotプリセットが鳴って自然に終わるか、Siren／UFO Sweep のスイープ感、PANICで即止まるかを確認してください
 
 ## Changelog
+
+### v1.0.1 (2026-12-12)
+
+- Fix (user DAW report): switching to another preset while a sound
+  was playing morphed the sounding voice into the new preset and
+  could leave it droning on. Applying a preset (factory or user)
+  now fades the voice out over about 8 ms and resets the gate /
+  one-shot / envelope, so the next note-on (or Trigger) starts
+  the new preset from the beginning. A key held through the
+  switch stays silent until re-struck. Exception: with Drone ON
+  the gate re-fires after the fade, so the drone resumes with
+  the new preset (Drone stays ON across preset changes). A/B
+  switching and plain knob operation are unchanged.
 
 ### v1.0.0 (2026-12-07)
 

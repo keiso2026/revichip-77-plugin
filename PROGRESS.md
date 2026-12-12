@@ -188,3 +188,55 @@ is pending.
   documentation-only run with identical source; that latest
   run's artifact is the one to download.
 - DAW check by the user is still pending.
+
+## 2026-12-12 - v1.0.1: preset change stops the sounding voice
+
+- User DAW check of v1.0.0 (sound only, 2026-12-12): sound
+  character very good; preset re-selection works. The user
+  noted that retriggering during the One-Shot Decay release
+  seems possible and explicitly said to leave it as is, so
+  that behaviour is unchanged (and now covered by a test).
+- Bug reported: switching to another preset while a sound was
+  playing morphed the sounding voice into the new preset and
+  could leave it droning on. The user asked for either a
+  note-off state on preset change, or the sounding voice
+  continuing until the next note-on. Implemented: note-off
+  style stop.
+- Fix: applying a preset (factory via applyPresetIfChanged(),
+  user via loadUserPreset()) requests a voice stop
+  (ChipVoice::stopForPresetChange): ~8 ms output fade, then
+  gate / one-shot latch / envelope / held notes are reset, so
+  the next note-on or Trigger starts the new preset from the
+  beginning. A key held through the switch stays silent until
+  re-struck; its note-off is harmless. If the voice is already
+  silent the reset is immediate (no blip from the new
+  parameters). A fresh note-on / Trigger during the fade
+  completes the stop first and sounds immediately. Exception:
+  Drone - if Drone was ON (or the loaded user preset has it
+  ON), Drone stays ON across the change and the gate re-fires
+  after the fade, so the drone resumes with the new preset
+  from its attack. A/B switching and plain knob operation do
+  not stop the voice (unchanged, tested).
+- Version raised to 1.0.1 (CMake project VERSION, test /
+  snapshot targets; GUI version label follows ProjectInfo).
+- Tests: section 18 added to Test/TestMain.cpp (16 checks):
+  (a) sounding -> factory preset switch -> exact silence from
+  50 ms (measured RMS 0.000000), (e) key held through the
+  switch stays silent, (b) note-off + fresh note-on sounds
+  the new preset, (c) running Explosion one-shot stopped by
+  switching to Gunshot and the next trigger fires immediately,
+  (d) Drone resumes with the new preset (measured RMS 0.707
+  from 200 ms) and the Drone parameter stays ON, user-preset
+  load stops the voice, knob moves and A/B switching do not,
+  One-Shot Decay-release retrigger still fires. All 83 tests
+  pass (67 previous + 16 new), test.log.
+- Local verification (2026-12-12): Linux build succeeds
+  (VST3 + Standalone + test/snapshot harnesses, -j1,
+  XRandR/Xinerama/Xcursor disabled via configure-time flags
+  only; shipped CMakeLists apart from the version and the Mac
+  workflow unchanged), all 83 tests pass, ui-capture.png
+  re-taken (760 x 500, 56,231 bytes) and visually checked:
+  version label reads v1.0.1, no overflow / overlap / clipped
+  labels.
+- GitHub upload and Mac build follow from this state (parent
+  agent, browser route); DAW check of v1.0.1 pending.

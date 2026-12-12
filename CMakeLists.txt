@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.22)
 # This must be set before project().
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(ReviChip77 VERSION 1.0.0)
+project(ReviChip77 VERSION 1.0.1)
 
 # ---------------------------------------------------------------------------
 # JUCE (fetched automatically by CMake; no need to install it manually)
@@ -81,7 +81,7 @@ target_link_libraries(ReviChip77
 # ---------------------------------------------------------------------------
 option(REVICHIP77_BUILD_TESTS "Build the ReviChip 77 DSP test harness" OFF)
 if(REVICHIP77_BUILD_TESTS)
-    juce_add_console_app(ReviChip77Test PRODUCT_NAME "ReviChip77Test" VERSION 1.0.0)
+    juce_add_console_app(ReviChip77Test PRODUCT_NAME "ReviChip77Test" VERSION 1.0.1)
     juce_generate_juce_header(ReviChip77Test)
     target_sources(ReviChip77Test PRIVATE
         Test/TestMain.cpp
@@ -97,7 +97,7 @@ if(REVICHIP77_BUILD_TESTS)
         JucePlugin_Manufacturer="keiso"
         JucePlugin_ManufacturerCode=0x4b656973
         JucePlugin_PluginCode=0x52434837
-        JucePlugin_VersionString="1.0.0")
+        JucePlugin_VersionString="1.0.1")
     target_link_libraries(ReviChip77Test PRIVATE
         juce::juce_audio_utils
         juce::juce_audio_processors
@@ -106,7 +106,7 @@ if(REVICHIP77_BUILD_TESTS)
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
 
-    juce_add_console_app(ReviChip77Snapshot PRODUCT_NAME "ReviChip77Snapshot" VERSION 1.0.0)
+    juce_add_console_app(ReviChip77Snapshot PRODUCT_NAME "ReviChip77Snapshot" VERSION 1.0.1)
     juce_generate_juce_header(ReviChip77Snapshot)
     target_sources(ReviChip77Snapshot PRIVATE
         Test/SnapshotMain.cpp
@@ -123,7 +123,7 @@ if(REVICHIP77_BUILD_TESTS)
         JucePlugin_Manufacturer="keiso"
         JucePlugin_ManufacturerCode=0x4b656973
         JucePlugin_PluginCode=0x52434837
-        JucePlugin_VersionString="1.0.0")
+        JucePlugin_VersionString="1.0.1")
     target_link_libraries(ReviChip77Snapshot PRIVATE
         juce::juce_audio_utils
         juce::juce_audio_processors
